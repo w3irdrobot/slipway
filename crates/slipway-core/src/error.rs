@@ -1,5 +1,7 @@
 //! The domain error type shared across Slipway's crates.
 
+use crate::tailscale::TailscaleError;
+
 /// Everything that can go wrong inside Slipway's domain logic.
 ///
 /// The variants are deliberately coarse: callers need to know whether to
@@ -11,8 +13,8 @@ pub enum SlipwayError {
     Io(#[from] std::io::Error),
 
     /// Talking to the local `tailscaled` LocalAPI failed.
-    #[error("Tailscale error: {0}")]
-    Tailscale(String),
+    #[error(transparent)]
+    Tailscale(#[from] TailscaleError),
 
     /// The user's config or state file could not be parsed or is invalid.
     #[error("config error: {0}")]
@@ -40,11 +42,19 @@ mod tests {
     }
 
     #[test]
-    fn domain_errors_render_their_message() {
-        assert_eq!(
-            SlipwayError::Tailscale("daemon offline".into()).to_string(),
-            "Tailscale error: daemon offline",
+    fn tailscale_errors_keep_their_own_message() {
+        let error = SlipwayError::from(TailscaleError::OperatorRequired {
+            user: "alice".into(),
+        });
+        assert!(
+            error
+                .to_string()
+                .contains("sudo tailscale set --operator=alice")
         );
+    }
+
+    #[test]
+    fn domain_errors_render_their_message() {
         assert_eq!(
             SlipwayError::Config("bad group name".into()).to_string(),
             "config error: bad group name",

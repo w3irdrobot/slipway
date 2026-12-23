@@ -6,6 +6,7 @@
 
 pub mod error;
 pub mod state;
+pub mod tailscale;
 
 pub use error::{Result, SlipwayError};
 pub use state::ConnectionState;
