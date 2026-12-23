@@ -1,0 +1,16 @@
+[package]
+name = "slipway-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "slipway"
+path = "src/main.rs"
+
+[dependencies]
+async-channel.workspace = true
+clap.workspace = true
+gpui-kit.workspace = true
+ksni.workspace = true
+slipway-core.workspace = true

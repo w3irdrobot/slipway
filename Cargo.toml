@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/slipway-core", "crates/slipway-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# gpui-kit 1.1's dependency graph (gpui-pre-macros 0.3.16) requires Rust 1.100.
+rust-version = "1.100"
+
+[workspace.dependencies]
+async-channel = "2"
+clap = { version = "4", features = ["derive"] }
+gpui-kit = "1.1.0"
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+thiserror = "2"
+
+slipway-core = { path = "crates/slipway-core" }
