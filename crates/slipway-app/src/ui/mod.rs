@@ -1,4 +1,6 @@
-//! The main window shell: title bar, navigation tabs, and placeholder views.
+//! The main window shell.
+
+mod tailnet_view;
 
 use gpui_kit::component::{
     ActiveTheme as _, Theme, TitleBar,
@@ -7,12 +9,19 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render,
+    App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
     SharedString, Size, Styled as _, Subscription, TaskExt, Window, WindowBounds, WindowOptions,
     px, size,
 };
 
-use slipway_core::ConnectionState;
+use crate::state::{Action, TailnetState};
+use tailnet_view::TailnetView;
+
+#[derive(Clone)]
+pub struct Tailnet {
+    pub state: Entity<TailnetState>,
+    pub actions: async_channel::Sender<Action>,
+}
 
 /// Window size for the compact shell.
 const WINDOW_SIZE: Size<Pixels> = size(px(720.), px(520.));
@@ -51,7 +60,7 @@ impl ShellTab {
 
     fn placeholder(self) -> &'static str {
         match self {
-            Self::Tailnet => "Tailnet peers and connection controls land here.",
+            Self::Tailnet => unreachable!("Tailnet has a live view"),
             Self::ExitNodes => "Exit-node groups and the node browser land here.",
             Self::RotationSettings => "Rotation schedules and settings land here.",
         }
@@ -61,15 +70,13 @@ impl ShellTab {
 /// The root view of the main window.
 pub struct Shell {
     tab: ShellTab,
-    /// Placeholder for the status line the Tailnet view will show once the
-    /// LocalAPI integration lands (ticket 002).
-    connection: ConnectionState,
+    tailnet: Entity<TailnetView>,
     /// Re-syncs the theme when the system light/dark mode changes.
     _appearance: Subscription,
 }
 
 impl Shell {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(tailnet: Tailnet, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Follow the system light/dark theme, now and on every change.
         Theme::sync_system_appearance(Some(window), cx);
         let appearance = window.observe_window_appearance(|window, cx| {
@@ -78,7 +85,7 @@ impl Shell {
 
         Self {
             tab: ShellTab::default(),
-            connection: ConnectionState::Disconnected,
+            tailnet: cx.new(|cx| TailnetView::new(tailnet, window, cx)),
             _appearance: appearance,
         }
     }
@@ -108,19 +115,15 @@ impl Shell {
     }
 
     fn render_active_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let mut content = v_flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .text_color(theme.foreground)
-            .child(Label::new(self.tab.placeholder()));
-
-        if self.tab == ShellTab::Tailnet {
-            content = content.child(Label::new(self.connection.label()));
+        let content = v_flex().flex_1().min_h_0().overflow_hidden();
+        match self.tab {
+            ShellTab::Tailnet => content.child(self.tailnet.clone()),
+            tab => content
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().foreground)
+                .child(Label::new(tab.placeholder())),
         }
-        content
     }
 }
 
@@ -139,15 +142,15 @@ impl Render for Shell {
 
 /// Opens the main window. The router only routes `OpenWindow` here once it
 /// has seen the window close, so there is at most one.
-pub fn open_main_window(cx: &mut App) {
+pub fn open_main_window(tailnet: Tailnet, cx: &mut App) {
     let bounds = Bounds::centered(None, WINDOW_SIZE, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..TitleBar::window_options()
     };
 
-    gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| Shell::new(window, cx))
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| Shell::new(tailnet, window, cx))
     })
     .detach_and_log_err(cx);
 }

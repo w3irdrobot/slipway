@@ -6349,9 +6349,14 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "clap",
+ "futures-util",
  "gpui-kit",
+ "jiff 0.2.46",
  "ksni",
+ "serde_json",
  "slipway-core",
+ "tokio",
+ "url",
 ]
 
 [[package]]

@@ -585,6 +585,7 @@ mod watching_the_ipn_bus {
 
     /// `ipn.ObsoleteNotifyRateLimit`, which current `tailscaled` refuses.
     const OBSOLETE_RATE_LIMIT_BIT: u32 = 1 << 8;
+    const PEER_CHANGES_BIT: u32 = 1 << 12;
 
     /// Rejects the obsolete rate-limit bit the way current `tailscaled`
     /// does, then streams `initial_chunks`.
@@ -620,7 +621,8 @@ mod watching_the_ipn_bus {
         assert!(first.is_ok(), "{first:?}");
         let request = mock.only_request();
         assert_eq!(request.method, Method::GET);
-        assert_eq!(request.path, "/localapi/v0/watch-ipn-bus?mask=22");
+        assert!(request.path.starts_with("/localapi/v0/watch-ipn-bus?"));
+        assert_ne!(watch_mask(&request.path) & PEER_CHANGES_BIT, 0);
     }
 
     #[tokio::test]

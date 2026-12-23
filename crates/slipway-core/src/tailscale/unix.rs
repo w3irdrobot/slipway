@@ -41,13 +41,15 @@ const WATCH_IPN_BUS_ENDPOINT: &str = "/localapi/v0/watch-ipn-bus";
 const NOTIFY_INITIAL_STATE: u32 = 1 << 1;
 const NOTIFY_INITIAL_PREFS: u32 = 1 << 2;
 const NOTIFY_NO_PRIVATE_KEYS: u32 = 1 << 4;
+const NOTIFY_PEER_CHANGES: u32 = 1 << 12;
 
-/// Start with the current state and prefs so a fresh or reconnected watcher
-/// needs no separate fetch.
+/// Initial state and prefs prompt a refresh after each reconnect. Newer
+/// daemons only send peer changes to watchers that request them.
 ///
 /// Don't add `NotifyRateLimit` (`1 << 8`): current `tailscaled` rejects it
 /// with HTTP 400 as obsolete, and the watcher would never connect.
-const WATCH_MASK: u32 = NOTIFY_INITIAL_STATE | NOTIFY_INITIAL_PREFS | NOTIFY_NO_PRIVATE_KEYS;
+const WATCH_MASK: u32 =
+    NOTIFY_INITIAL_STATE | NOTIFY_INITIAL_PREFS | NOTIFY_NO_PRIVATE_KEYS | NOTIFY_PEER_CHANGES;
 
 /// `tailscaled` words its permission refusals this way.
 const ACCESS_DENIED_MARKER: &str = "access denied";
@@ -413,8 +415,8 @@ mod tests {
     }
 
     #[test]
-    fn watch_mask_asks_for_initial_state_and_prefs_without_keys() {
-        assert_eq!(WATCH_MASK, 2 | 4 | 16);
+    fn watch_mask_asks_for_initial_state_prefs_and_peer_changes_without_keys() {
+        assert_eq!(WATCH_MASK, 2 | 4 | 16 | (1 << 12));
     }
 
     #[test]

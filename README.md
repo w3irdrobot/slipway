@@ -6,9 +6,9 @@ switch exit nodes, and rotate them on a schedule. Built in Rust with GPUI
 to the local `tailscaled` socket and session D-Bus — zero outbound network
 calls.
 
-Current state: walking skeleton. The window shell, tray menu, and
-close-to-tray lifecycle work; tailnet data, exit-node groups, and rotation
-land with the next tickets.
+The Tailnet view shows live device and peer status, the active exit node,
+and connection controls. Search peers by name, address, OS, or tag, and
+click an address to copy it. Exit-node groups and rotation are planned.
 
 ## Building
 
