@@ -953,6 +953,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1199,6 +1208,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "croner"
+version = "5.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a43a7a5e466026996d96573b8cdec6a2f634375d36c05353a78489409dd3d0f"
+dependencies = [
+ "chrono",
+ "jiff 1.1.1",
+ "serde",
 ]
 
 [[package]]
@@ -6187,6 +6207,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
+]
+
+[[package]]
 name = "serde_json"
 version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6375,7 +6405,10 @@ dependencies = [
  "env_logger",
  "futures-util",
  "gpui-kit",
- "jiff 0.2.46",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jiff 1.1.1",
  "ksni",
  "log",
  "serde_json",
@@ -6383,6 +6416,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -6390,14 +6424,18 @@ name = "slipway-core"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "croner",
+ "fastrand",
  "futures-util",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
- "jiff 0.2.46",
+ "jiff 1.1.1",
+ "log",
  "rustix",
  "serde",
+ "serde_ignored",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",

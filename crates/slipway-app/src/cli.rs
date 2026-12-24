@@ -6,9 +6,17 @@ use clap::Parser;
 #[derive(Debug, Parser)]
 #[command(name = "slipway", version, about)]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
     /// Start with the main window hidden; only the tray icon runs.
     #[arg(long)]
     pub minimized: bool,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum Command {
+    /// Switch exit nodes once using the configured group and strategy.
+    Rotate,
 }
 
 #[cfg(test)]

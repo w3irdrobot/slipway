@@ -32,7 +32,7 @@ pub enum TrayAction {
     FocusWindow,
     /// Apply the connection action shown in the menu.
     ToggleConnection(Action),
-    /// Placeholder until the rotation engine lands (ticket 004).
+    /// Request a switch through the controller.
     RotateNow,
     /// Shut the tray down and exit.
     Quit,

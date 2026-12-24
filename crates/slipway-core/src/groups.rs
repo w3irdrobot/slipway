@@ -258,11 +258,11 @@ fn normalize_tag(raw: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tailscale::{BackendState, GeoLocation};
 
-    fn snapshot_with(peers: Vec<PeerInfo>) -> TailnetSnapshot {
+    pub(crate) fn snapshot_with(peers: Vec<PeerInfo>) -> TailnetSnapshot {
         TailnetSnapshot {
             backend_state: BackendState::Running,
             auth_url: None,
@@ -274,7 +274,7 @@ mod tests {
         }
     }
 
-    fn owned_peer(id: &str, name: &str, online: bool, exit_option: bool) -> PeerInfo {
+    pub(crate) fn owned_peer(id: &str, name: &str, online: bool, exit_option: bool) -> PeerInfo {
         PeerInfo {
             id: NodeId::new(id),
             hostname: name.into(),

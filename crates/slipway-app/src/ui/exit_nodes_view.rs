@@ -382,15 +382,13 @@ impl ExitNodesView {
             .unwrap_or(store.config().allow_lan_access);
         let allow_lan_disabled = !state.allows(&Action::SetAllowLanAccess(true));
         let actions_lan = self.tailnet.actions.clone();
-        let config_lan = self.config.clone();
         let lan_switch = Switch::new("allow-lan-access")
             .small()
             .checked(allow_lan_checked)
             .disabled(allow_lan_disabled)
             .label("Allow LAN access")
-            .on_change(move |checked, _, cx| {
+            .on_change(move |checked, _, _| {
                 let allow = *checked;
-                config_lan.update(cx, |store, _| store.set_allow_lan_access(allow));
                 let _ = actions_lan.try_send(Action::SetAllowLanAccess(allow));
             });
 

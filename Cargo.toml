@@ -12,6 +12,10 @@ rust-version = "1.100"
 async-channel = "2"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
+croner = { version = "5", default-features = false, features = ["std", "jiff"] }
+fastrand = "2"
+serde_ignored = "0.1"
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 env_logger = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 gpui-kit = "1.1.0"
@@ -19,7 +23,7 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-jiff = { version = "0.2", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 log = "0.4"
 rustix = { version = "1", features = ["process"] }

@@ -12,6 +12,9 @@ pub const OPERATOR_SETUP_COMMAND: &str = "sudo tailscale set --operator=$USER";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    RotateNow,
+    PauseRotation(bool),
+    Settings(Box<slipway_core::config::SlipwayConfig>),
     Connect,
     Disconnect,
     SignIn,
@@ -24,6 +27,9 @@ pub enum Action {
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::RotateNow => "Rotate now",
+            Self::PauseRotation(_) => "Pause or resume rotation",
+            Self::Settings(_) => "Update rotation settings",
             Self::Connect => "Connect",
             Self::Disconnect => "Disconnect",
             Self::SignIn => "Sign in",
@@ -45,6 +51,9 @@ pub enum Daemon {
 
 #[derive(Clone, Default, PartialEq)]
 pub struct TailnetState {
+    pub rotation: slipway_core::state_store::RotationState,
+    pub next_rotation: Option<Timestamp>,
+    pub confirmed_lan_preference: Option<bool>,
     pub daemon: Daemon,
     pub want_running: Option<bool>,
     pub exit_node_id: Option<NodeId>,
@@ -94,6 +103,14 @@ impl TailnetState {
     }
 
     pub fn allows(&self, action: &Action) -> bool {
+        if matches!(
+            action,
+            Action::Settings(_) | Action::PauseRotation(_) | Action::RotateNow
+        ) {
+            // Local controls remain available while disconnected. A rotation
+            // checks fresh status and permissions before writing to the daemon.
+            return true;
+        }
         if self.operator_required || self.login_pending || self.want_running.is_none() {
             return false;
         }
@@ -108,14 +125,14 @@ impl TailnetState {
                 | Action::ClearExitNode
                 | Action::UseSuggestedExitNode
                 | Action::SetAllowLanAccess(_) => true,
-                Action::SignIn => false,
+                _ => false,
             },
             BackendState::Stopped | BackendState::Starting => match action {
                 Action::Connect | Action::Disconnect => *action == self.connection_action(),
                 Action::SetExitNode(_) | Action::ClearExitNode | Action::SetAllowLanAccess(_) => {
                     true
                 }
-                Action::UseSuggestedExitNode | Action::SignIn => false,
+                _ => false,
             },
             BackendState::NeedsLogin | BackendState::NoState => *action == Action::SignIn,
             _ => false,
@@ -308,7 +325,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn owned_exit_node() -> PeerInfo {
+    pub fn owned_exit_node() -> PeerInfo {
         PeerInfo {
             id: NodeId::new("node-exit"),
             hostname: "homelab".into(),

@@ -1,11 +1,11 @@
 //! The main window shell.
 
 mod exit_nodes_view;
+mod settings_view;
 mod tailnet_view;
 
 use gpui_kit::component::{
     ActiveTheme as _, Theme, TitleBar,
-    label::Label,
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -60,14 +60,6 @@ impl ShellTab {
     fn from_index(index: usize) -> Option<Self> {
         Self::ALL.get(index).copied()
     }
-
-    fn placeholder(self) -> &'static str {
-        match self {
-            Self::Tailnet => unreachable!("Tailnet has a live view"),
-            Self::ExitNodes => unreachable!("Exit Nodes has a live view"),
-            Self::RotationSettings => "Rotation schedules and settings land here.",
-        }
-    }
 }
 
 /// The root view of the main window.
@@ -75,6 +67,7 @@ pub struct Shell {
     tab: ShellTab,
     tailnet: Entity<TailnetView>,
     exit_nodes: Entity<ExitNodesView>,
+    settings: Entity<settings_view::SettingsView>,
     /// Re-syncs the theme when the system light/dark mode changes.
     _appearance: Subscription,
 }
@@ -92,6 +85,9 @@ impl Shell {
             Theme::sync_system_appearance(Some(window), cx);
         });
 
+        let settings = cx.new(|cx| {
+            settings_view::SettingsView::new(tailnet.clone(), config.clone(), window, cx)
+        });
         let exit_nodes = cx.new(|cx| ExitNodesView::new(tailnet.clone(), config, window, cx));
         let tailnet = cx.new(|cx| TailnetView::new(tailnet, window, cx));
 
@@ -99,6 +95,7 @@ impl Shell {
             tab: ShellTab::default(),
             tailnet,
             exit_nodes,
+            settings,
             _appearance: appearance,
         }
     }
@@ -127,16 +124,12 @@ impl Shell {
             }))
     }
 
-    fn render_active_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_active_tab(&self) -> impl IntoElement {
         let content = v_flex().flex_1().min_h_0().overflow_hidden();
         match self.tab {
             ShellTab::Tailnet => content.child(self.tailnet.clone()),
             ShellTab::ExitNodes => content.child(self.exit_nodes.clone()),
-            tab => content
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().foreground)
-                .child(Label::new(tab.placeholder())),
+            ShellTab::RotationSettings => content.child(self.settings.clone()),
         }
     }
 }
@@ -150,7 +143,7 @@ impl Render for Shell {
             .text_color(theme.foreground)
             .child(self.render_title_bar(cx))
             .child(self.render_tab_bar(cx))
-            .child(self.render_active_tab(cx))
+            .child(self.render_active_tab())
     }
 }
 

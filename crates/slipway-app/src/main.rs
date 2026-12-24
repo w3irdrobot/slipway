@@ -2,6 +2,7 @@
 
 mod cli;
 mod config_store;
+mod notifier;
 mod state;
 mod tailscale_runner;
 mod tray;
@@ -12,13 +13,14 @@ use std::{cell::RefCell, rc::Rc};
 use clap::Parser as _;
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, QuitMode};
 use log::error;
+use slipway_core::ipc::{self, Launch};
 use tokio::sync::watch;
 
 use crate::config_store::ConfigStore;
 use crate::state::{Daemon, TailnetState};
 use crate::tray::{Router, TrayAction, TrayBackend as _};
 
-fn main() {
+fn main() -> Result<(), String> {
     // gpui reports window and renderer failures through the `log` crate;
     // without a listener they vanish, and a window that never opens looks
     // like a silent no-op. Default to `warn` so startup stays quiet but
@@ -27,18 +29,31 @@ fn main() {
 
     let cli = cli::Cli::parse();
 
+    let command = match cli.command {
+        Some(cli::Command::Rotate) => ipc::Command::RotateNow,
+        None => ipc::Command::OpenWindow,
+    };
+    let Launch::Primary(instance) = ipc::launch(command).map_err(|err| err.to_string())? else {
+        return Ok(());
+    };
+    if command == ipc::Command::RotateNow {
+        return tailscale_runner::rotation::standalone();
+    }
+
+    // Keep the instance lock for the GUI lifetime even if the controller exits.
+    let listener = instance.listen().map_err(|err| err.to_string())?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
 
-            let config_store = ConfigStore::load_default();
-            let initial_allow_lan = config_store.initial_allow_lan_access();
+            let (actions, action_rx) = async_channel::unbounded();
+            let (commands, command_rx) = async_channel::unbounded();
+            let mut config_store = ConfigStore::load_default();
+            config_store.watch_changes(actions.clone());
+            let updates =
+                tailscale_runner::start(action_rx, &config_store, listener, commands.clone());
             let config = cx.new(|_| config_store);
-
-            let (actions, action_rx) =
-                async_channel::bounded(tailscale_runner::ACTION_QUEUE_CAPACITY);
-            let updates = tailscale_runner::start(action_rx, initial_allow_lan);
             let initial_state = match &updates {
                 Ok(_) => TailnetState::default(),
                 Err(error) => {
@@ -50,7 +65,6 @@ fn main() {
                     }
                 }
             };
-            let (commands, command_rx) = async_channel::unbounded();
             let tray = tray::KsniTray::new(&initial_state, commands);
             let tray_handle = match tray.spawn() {
                 Ok(handle) => Some(handle),
@@ -88,19 +102,23 @@ fn main() {
 
             if let Ok(updates) = updates {
                 let state = tailnet.state.clone();
+                let config_updates = config.clone();
                 if let Some(tray) = tray_handle.clone() {
                     cx.background_executor()
                         .spawn(tray::sync_connection(tray, updates.clone()))
                         .detach();
                 }
-                cx.spawn(async move |cx| apply_tailscale_updates(updates, state, cx).await)
-                    .detach();
+                cx.spawn(async move |cx| {
+                    apply_tailscale_updates(updates, state, config_updates, cx).await
+                })
+                .detach();
             }
             cx.spawn(async move |cx| {
                 dispatch_tray_commands(command_rx, router, tray_handle, tailnet, config, cx).await
             })
             .detach();
         });
+    Ok(())
 }
 
 /// What the app does when opening the main window fails.
@@ -140,10 +158,19 @@ fn open_window_or_recover(
 async fn apply_tailscale_updates(
     mut updates: watch::Receiver<TailnetState>,
     state: Entity<TailnetState>,
+    config: Entity<ConfigStore>,
     cx: &mut AsyncApp,
 ) {
     while updates.changed().await.is_ok() {
         let latest = updates.borrow_and_update().clone();
+        if let Some(allow) = latest.confirmed_lan_preference {
+            config.update(cx, |store, cx| {
+                if store.config().allow_lan_access != allow && store.can_save() {
+                    store.set_allow_lan_access(allow);
+                    cx.notify();
+                }
+            });
+        }
         state.update(cx, |state, cx| {
             *state = latest;
             cx.notify();
@@ -174,7 +201,7 @@ async fn dispatch_tray_commands(
                 let _ = tailnet.actions.try_send(action);
             }
             TrayAction::RotateNow => {
-                eprintln!("slipway: rotate-now lands with the rotation engine");
+                let _ = tailnet.actions.try_send(crate::state::Action::RotateNow);
             }
             TrayAction::Quit => {
                 if let Some(handle) = &tray_handle {

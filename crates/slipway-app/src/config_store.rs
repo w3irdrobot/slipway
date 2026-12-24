@@ -13,6 +13,7 @@ use slipway_core::groups::{ExitNodeGroup, PinnedNode};
 use slipway_core::tailscale::NodeId;
 
 pub struct ConfigStore {
+    actions: Option<async_channel::Sender<crate::state::Action>>,
     path: Option<PathBuf>,
     config: SlipwayConfig,
     load_error: Option<String>,
@@ -26,6 +27,7 @@ impl ConfigStore {
             Err(err) => {
                 error!("could not resolve config path: {err}");
                 Self {
+                    actions: None,
                     path: None,
                     config: SlipwayConfig::default(),
                     load_error: Some(err.to_string()),
@@ -38,6 +40,7 @@ impl ConfigStore {
     pub fn load_from(path: PathBuf) -> Self {
         match config::load(&path) {
             Ok(loaded) => Self {
+                actions: None,
                 path: Some(path),
                 config: loaded,
                 load_error: None,
@@ -46,6 +49,7 @@ impl ConfigStore {
             Err(err) => {
                 error!("could not load config from {}: {err}", path.display());
                 Self {
+                    actions: None,
                     path: Some(path),
                     config: SlipwayConfig::default(),
                     load_error: Some(err.to_string()),
@@ -55,9 +59,38 @@ impl ConfigStore {
         }
     }
 
+    pub fn watch_changes(&mut self, actions: async_channel::Sender<crate::state::Action>) {
+        self.actions = Some(actions);
+    }
+
+    fn publish(&self) {
+        if let Some(actions) = &self.actions {
+            let _ = actions.try_send(crate::state::Action::Settings(Box::new(
+                self.config.clone(),
+            )));
+        }
+    }
+
+    pub fn edit_settings(&mut self, change: impl FnOnce(&mut SlipwayConfig)) -> Result<(), String> {
+        self.ensure_writable()?;
+        let previous = self.config.clone();
+        change(&mut self.config);
+        if let Err(err) = self.persist() {
+            self.config = previous;
+            self.save_error = Some(err.clone());
+            return Err(err);
+        }
+        Ok(())
+    }
+
     pub fn reload(&mut self) {
         let Some(path) = self.path.as_ref() else {
+            let actions = self.actions.take();
             *self = Self::load_default();
+            self.actions = actions;
+            if self.can_save() {
+                self.publish();
+            }
             return;
         };
         match config::load(path) {
@@ -65,6 +98,7 @@ impl ConfigStore {
                 self.config = loaded;
                 self.load_error = None;
                 self.save_error = None;
+                self.publish();
             }
             Err(err) => {
                 self.load_error = Some(err.to_string());
@@ -188,7 +222,8 @@ impl ConfigStore {
             .as_deref()
             .is_some_and(|group| group.trim().to_ascii_lowercase() == target_key)
         {
-            self.config.rotation.group = None;
+            // Deleting the target must never broaden rotation to all nodes.
+            self.config.rotation.enabled = false;
         }
 
         if let Err(err) = self.persist() {
@@ -272,6 +307,7 @@ impl ConfigStore {
         };
         config::save(path, &self.config).map_err(|err| err.to_string())?;
         self.save_error = None;
+        self.publish();
         Ok(())
     }
 }
@@ -377,5 +413,40 @@ mod tests {
 
         store.delete_group("Switzerland").unwrap();
         assert!(store.config().exit_node_groups.is_empty());
+    }
+
+    #[test]
+    fn deleting_the_target_disables_rotation_without_widening_manual_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ConfigStore::load_from(dir.path().join("config.toml"));
+        store
+            .save_group(
+                None,
+                ExitNodeGroup {
+                    name: "Private".into(),
+                    pinned: vec![],
+                    rules: vec![],
+                },
+            )
+            .unwrap();
+        store
+            .edit_settings(|settings| {
+                settings.rotation.enabled = true;
+                settings.rotation.group = Some("Private".into());
+                settings.rotation.interval = Some("1h".into());
+            })
+            .unwrap();
+        let (actions, received) = async_channel::unbounded();
+        store.watch_changes(actions);
+        store.delete_group("Private").unwrap();
+        let crate::state::Action::Settings(config) = received.try_recv().unwrap() else {
+            panic!()
+        };
+        assert!(!config.rotation.enabled);
+        assert_eq!(config.rotation.group.as_deref(), Some("Private"));
+        assert_eq!(
+            *config,
+            config::load(&dir.path().join("config.toml")).unwrap()
+        );
     }
 }

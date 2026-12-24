@@ -1,5 +1,7 @@
 //! Runs the LocalAPI client on Tokio and publishes the latest state to GPUI.
 
+pub(crate) mod rotation;
+
 use std::future::{Future, pending};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -7,15 +9,19 @@ use std::time::Duration;
 
 use async_channel::Receiver;
 use futures_util::StreamExt as _;
+use jiff::Timestamp;
+use slipway_core::scheduler::Scheduler;
 use slipway_core::tailscale::{
     IpnEvent, LocalUser, NodeId, PrefsSnapshot, TailscaleClient, TailscaleError,
     UnixLocalApiClient, check_operator_access,
 };
+use slipway_core::{config::SlipwayConfig, ipc, state_store};
 use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use url::Url;
 
+use crate::notifier::Desktop;
 use crate::state::{Action, Daemon, TailnetState, validate_auth_url};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -25,17 +31,18 @@ const LOGIN_URL_MISSING: &str = "Tailscale did not send a sign-in link. Try sign
 const WATCH_UPDATE_MISSED: &str = "Missed a Tailscale update. Refreshing status.";
 const NO_SUGGESTED_EXIT_NODE: &str = "Tailscale could not suggest an exit node right now.";
 
-/// Room for a few queued UI actions; an exit-node switch can enqueue a second
-/// write (restoring LAN access) behind the first.
-pub(crate) const ACTION_QUEUE_CAPACITY: usize = 8;
-
 pub fn start(
     actions: Receiver<Action>,
-    initial_allow_lan_access: Option<bool>,
+    settings: &crate::config_store::ConfigStore,
+    listener: std::os::unix::net::UnixListener,
+    commands: async_channel::Sender<crate::tray::TrayCommand>,
 ) -> std::io::Result<watch::Receiver<TailnetState>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let initial_allow_lan = settings.initial_allow_lan_access();
+    let valid = settings.can_save();
+    let settings = settings.config().clone();
     let (updates, state) = watch::channel(TailnetState::default());
     std::thread::Builder::new()
         .name("slipway-tailscale".into())
@@ -44,14 +51,54 @@ pub fn start(
                 UnixLocalApiClient::from_env(),
                 LocalUser::current(),
                 open_browser,
-                initial_allow_lan_access,
+                initial_allow_lan,
             );
-            runtime.block_on(controller.run(actions, updates));
+            controller.initialize_rotation(settings, state_store::default_path());
+            controller.settings_valid = valid;
+            runtime.block_on(async {
+                let (requests, received) = async_channel::bounded(4);
+                tokio::spawn(serve(listener, commands, requests));
+                controller.run(actions, updates, received).await
+            });
         })?;
     Ok(state)
 }
 
+async fn serve(
+    listener: std::os::unix::net::UnixListener,
+    commands: async_channel::Sender<crate::tray::TrayCommand>,
+    requests: async_channel::Sender<ipc::Request>,
+) {
+    let listener = match tokio::net::UnixListener::from_std(listener) {
+        Ok(listener) => listener,
+        Err(err) => {
+            log::error!("IPC unavailable: {err}");
+            return;
+        }
+    };
+    loop {
+        match ipc::Request::accept(&listener).await {
+            Ok(request) if request.command == ipc::Command::OpenWindow => {
+                let opened = commands
+                    .try_send(crate::tray::TrayCommand::OpenWindow)
+                    .is_ok();
+                let _ = request.reply(opened).await;
+            }
+            Ok(request) => {
+                if requests.send(request).await.is_err() {
+                    break;
+                }
+            }
+            Err(err) => log::warn!("IPC request failed: {err}"),
+        }
+    }
+}
+
 struct Controller<C, B> {
+    settings: SlipwayConfig,
+    settings_valid: bool,
+    scheduler: Scheduler,
+    state_path: Option<std::path::PathBuf>,
     client: C,
     user: LocalUser,
     browser: B,
@@ -70,6 +117,10 @@ where
 {
     fn new(client: C, user: LocalUser, browser: B, initial_allow_lan_access: Option<bool>) -> Self {
         Self {
+            settings: SlipwayConfig::default(),
+            settings_valid: true,
+            scheduler: Scheduler::default(),
+            state_path: None,
             client,
             user,
             browser,
@@ -82,10 +133,29 @@ where
         }
     }
 
-    async fn run(&mut self, actions: Receiver<Action>, updates: watch::Sender<TailnetState>) {
+    async fn run(
+        &mut self,
+        actions: Receiver<Action>,
+        updates: watch::Sender<TailnetState>,
+        requests: Receiver<ipc::Request>,
+    ) {
         let mut events = self.client.watch_ipn_bus();
+        updates.send_replace(self.state.clone());
+        let mut clock = tokio::time::interval(Duration::from_secs(1));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
+                Ok(request) = requests.recv() => {
+                    let success = self.rotate(&Desktop).await.is_ok();
+                    let _ = request.reply(success).await;
+                }
+                _ = clock.tick(), if self.scheduler.next().is_some() => {
+                    let wall = Timestamp::now();
+                    let mono = std::time::Instant::now();
+                    if self.rotation_due(wall, mono) {
+                        let _ = self.rotate(&Desktop).await;
+                    }
+                }
                 _ = updates.closed() => break,
                 event = events.next() => match event {
                     Some(Ok(event)) => self.on_event(event).await,
@@ -188,14 +258,19 @@ where
             if previous.operator_user != prefs.operator_user {
                 self.write_denied = false;
             }
-            let lan_changed = previous.allow_lan_access != prefs.allow_lan_access;
-            if lan_changed && (prefs.exit_node_id.is_some() || prefs.allow_lan_access) {
+            let clearing_exit = previous.exit_node_id.is_some() && prefs.exit_node_id.is_none();
+            if previous.allow_lan_access != prefs.allow_lan_access
+                && (!clearing_exit || prefs.allow_lan_access)
+            {
                 self.preferred_allow_lan_access = Some(prefs.allow_lan_access);
             }
-        } else if prefs.allow_lan_access {
-            self.preferred_allow_lan_access = Some(true);
+        } else if prefs.allow_lan_access || prefs.exit_node_id.is_some() {
+            // Clearing an exit node can clear LAN access as a side effect.
+            // With a selected node, live prefs win even on the first read.
+            self.preferred_allow_lan_access = Some(prefs.allow_lan_access);
         }
 
+        self.state.confirmed_lan_preference = self.preferred_allow_lan_access;
         self.state.want_running = Some(prefs.want_running);
         self.state.exit_node_id = prefs.exit_node_id.clone();
         self.state.allow_lan_access = Some(prefs.allow_lan_access);
@@ -214,8 +289,30 @@ where
             return;
         }
 
+        if matches!(
+            action,
+            Action::SetExitNode(_) | Action::ClearExitNode | Action::UseSuggestedExitNode
+        ) && self.settings.rotation.enabled
+            && !self.set_paused(true)
+        {
+            return;
+        }
         self.state.problem = None;
         match action {
+            Action::Settings(settings) => {
+                let changed = self.settings.rotation != settings.rotation;
+                self.settings = *settings;
+                self.settings_valid = true;
+                if changed {
+                    self.restart_interval();
+                }
+            }
+            Action::RotateNow => {
+                let _ = self.rotate(&Desktop).await;
+            }
+            Action::PauseRotation(paused) => {
+                self.set_paused(paused);
+            }
             Action::Connect => {
                 self.apply_prefs_write(request(self.client.connect()).await)
                     .await
@@ -253,7 +350,7 @@ where
             Action::SetAllowLanAccess(allow) => {
                 match request(self.client.set_allow_lan_access(allow)).await {
                     Ok(prefs) => {
-                        self.preferred_allow_lan_access = Some(allow);
+                        self.preferred_allow_lan_access = Some(prefs.allow_lan_access);
                         self.apply_prefs(prefs);
                         self.refresh().await;
                     }
@@ -355,6 +452,9 @@ where
     fn unavailable(&mut self) {
         self.state = TailnetState {
             daemon: Daemon::Unavailable,
+            rotation: self.state.rotation.clone(),
+            next_rotation: self.state.next_rotation,
+            confirmed_lan_preference: self.state.confirmed_lan_preference,
             ..TailnetState::default()
         };
         self.prefs = None;

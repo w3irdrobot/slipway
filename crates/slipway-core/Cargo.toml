@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+croner.workspace = true
+fastrand.workspace = true
+log.workspace = true
+serde_ignored.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 http.workspace = true
@@ -17,7 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 toml.workspace = true
 
 [dev-dependencies]

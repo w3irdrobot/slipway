@@ -166,7 +166,14 @@ pub fn load(path: &Path) -> Result<SlipwayConfig> {
         Err(error) => return Err(SlipwayError::Io(error)),
     };
 
-    let config: SlipwayConfig = toml::from_str(&raw).map_err(|error| {
+    let config: SlipwayConfig = serde_ignored::deserialize(
+        toml::Deserializer::parse(&raw)
+            .map_err(|err| SlipwayError::Config(format!("{}: {err}", path.display())))?,
+        |key| {
+            log::warn!("{}: unknown config key {key}", path.display());
+        },
+    )
+    .map_err(|error| {
         SlipwayError::Config(format!("failed to parse {}: {error}", path.display()))
     })?;
     config.validate()?;
@@ -182,11 +189,12 @@ pub fn save(path: &Path, config: &SlipwayConfig) -> Result<()> {
     let serialized = toml::to_string_pretty(config)
         .map_err(|error| SlipwayError::Config(format!("failed to serialize config: {error}")))?;
 
+    write_atomic(path, &serialized)
+}
+
+pub(crate) fn write_atomic(path: &Path, serialized: &str) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        SlipwayError::Config(format!(
-            "config path {} has no parent directory",
-            path.display()
-        ))
+        SlipwayError::Config(format!("{} has no parent directory", path.display()))
     })?;
     fs::create_dir_all(parent)?;
 

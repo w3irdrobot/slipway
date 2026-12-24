@@ -435,7 +435,11 @@ async fn watch_recovers_the_snapshot_after_the_daemon_returns() {
     let (_actions, received_actions) = async_channel::bounded(1);
     let (publish, mut updates) = watch::channel(TailnetState::default());
 
-    let node = tokio::spawn(async move { controller.run(received_actions, publish).await });
+    let node = tokio::spawn(async move {
+        controller
+            .run(received_actions, publish, async_channel::bounded(1).1)
+            .await
+    });
     let initial = IpnEvent {
         state: Some(BackendState::Running),
         ..IpnEvent::default()
@@ -469,4 +473,170 @@ async fn next_update(updates: &mut watch::Receiver<TailnetState>) -> TailnetStat
         .expect("controller did not publish an update")
         .unwrap();
     updates.borrow_and_update().clone()
+}
+
+#[derive(Default)]
+struct Notifications(std::cell::RefCell<Vec<String>>);
+
+impl crate::notifier::Notifier for Notifications {
+    async fn notify(&self, message: &str) {
+        self.0.borrow_mut().push(message.to_owned());
+    }
+}
+
+fn rotation_controller(
+    dir: &tempfile::TempDir,
+    backend: BackendState,
+) -> Controller<MockDaemon, fn(&Url) -> std::io::Result<()>> {
+    let (daemon, _events) = MockDaemon::new(backend);
+    let mut controller = Controller::new(
+        daemon,
+        user(Some("operator")),
+        unexpected_browser as fn(&Url) -> std::io::Result<()>,
+        None,
+    );
+    let mut config = SlipwayConfig::default();
+    config.rotation.enabled = true;
+    config.rotation.interval = Some("1m".into());
+    controller.initialize_rotation(config, Ok(dir.path().join("state.toml")));
+    controller
+}
+
+#[tokio::test]
+async fn empty_group_keeps_exit_and_reports_one_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Running);
+    let sink = Notifications::default();
+    let active = NodeId::new("active");
+    controller.client.prefs.lock().unwrap().exit_node_id = Some(active.clone());
+    controller
+        .client
+        .snapshot
+        .lock()
+        .unwrap()
+        .peers
+        .push(crate::state::tests::owned_exit_node());
+    controller.settings.rotation.group = Some("Empty".into());
+    controller
+        .settings
+        .exit_node_groups
+        .push(slipway_core::groups::ExitNodeGroup {
+            name: "Empty".into(),
+            pinned: vec![],
+            rules: vec![],
+        });
+    let warning = controller.rotate(&sink).await.unwrap_err();
+    assert!(warning.contains("No online"));
+    assert_eq!(controller.state.exit_node_id, Some(active));
+    assert!(controller.client.writes.lock().unwrap().is_empty());
+    assert_eq!(
+        controller.state.rotation.last_status.as_ref(),
+        Some(&warning)
+    );
+    let saved = state_store::load(&dir.path().join("state.toml")).unwrap();
+    assert_eq!(saved.last_status.as_ref(), Some(&warning));
+    assert!(saved.last_rotated_at.is_none());
+    assert_eq!(*sink.0.borrow(), [warning]);
+}
+
+#[tokio::test]
+async fn disconnected_rotation_never_starts_tailscale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Stopped);
+    let sink = Notifications::default();
+    assert!(
+        controller
+            .rotate(&sink)
+            .await
+            .unwrap_err()
+            .contains("disconnected")
+    );
+    assert!(controller.client.writes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn manual_pick_survives_restart_and_blocks_ticks_until_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Running);
+    controller.refresh().await;
+    controller
+        .on_action(Action::SetExitNode(NodeId::new("chosen")))
+        .await;
+    assert!(
+        state_store::load(&dir.path().join("state.toml"))
+            .unwrap()
+            .paused
+    );
+    controller.unavailable();
+    assert!(controller.state.rotation.paused);
+    let mut restarted = rotation_controller(&dir, BackendState::Running);
+    assert!(restarted.scheduler.next().is_none());
+    restarted.on_action(Action::PauseRotation(false)).await;
+    assert!(
+        !state_store::load(&dir.path().join("state.toml"))
+            .unwrap()
+            .paused
+    );
+    assert!(restarted.scheduler.next().is_some());
+}
+
+#[tokio::test]
+async fn random_skips_current_and_success_feedback_is_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Running);
+    let sink = Notifications::default();
+    let first = crate::state::tests::owned_exit_node();
+    let mut second = first.clone();
+    second.id = NodeId::new("other");
+    controller.client.prefs.lock().unwrap().exit_node_id = Some(first.id.clone());
+    controller.client.snapshot.lock().unwrap().peers = vec![first.clone(), second.clone()];
+    controller.rotate(&sink).await.unwrap();
+    assert_eq!(controller.state.exit_node_id, Some(second.id.clone()));
+    assert!(sink.0.borrow().is_empty());
+    controller.settings.notifications.on_rotation = true;
+    controller.rotate(&sink).await.unwrap();
+    assert_eq!(controller.state.exit_node_id, Some(first.id));
+    assert_eq!(sink.0.borrow().len(), 1);
+}
+
+#[tokio::test]
+async fn lan_changes_only_publish_after_confirmation_and_follow_external_changes() {
+    let (mut daemon, _events) = MockDaemon::new(BackendState::Running);
+    daemon.deny_writes = true;
+    let mut controller = Controller::new(daemon, user(Some("operator")), unexpected_browser, None);
+    controller.refresh().await;
+    controller.on_action(Action::SetAllowLanAccess(true)).await;
+    assert_ne!(controller.state.confirmed_lan_preference, Some(true));
+    controller.client.prefs.lock().unwrap().allow_lan_access = true;
+    controller.refresh().await;
+    assert_eq!(controller.state.confirmed_lan_preference, Some(true));
+}
+
+#[tokio::test]
+async fn restart_runs_one_overdue_switch_after_settling() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.toml");
+    let state = state_store::RotationState {
+        last_rotated_at: Some(Timestamp::UNIX_EPOCH),
+        ..Default::default()
+    };
+    state_store::save(&path, &state).unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Running);
+    controller
+        .client
+        .snapshot
+        .lock()
+        .unwrap()
+        .peers
+        .push(crate::state::tests::owned_exit_node());
+    controller.refresh().await;
+    let now = Timestamp::now();
+    let mono = std::time::Instant::now();
+    let delay = slipway_core::scheduler::SETTLE_DELAY;
+    assert!(!controller.rotation_due(now, mono));
+    assert!(controller.rotation_due(now + delay, mono + delay));
+    controller.rotate(&Notifications::default()).await.unwrap();
+    assert!(!controller.rotation_due(now + delay, mono + delay));
+    assert_eq!(controller.client.writes.lock().unwrap().len(), 1);
+    assert!(state_store::load(&path).unwrap().last_rotated_at.unwrap() > Timestamp::UNIX_EPOCH);
 }
