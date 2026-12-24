@@ -70,6 +70,8 @@ pub struct PeerStatus {
     pub exit_node: bool,
     #[serde(default)]
     pub exit_node_option: bool,
+    #[serde(default)]
+    pub sharee_node: bool,
     pub location: Option<Location>,
 }
 
@@ -280,8 +282,20 @@ mod tests {
         assert!(peer.tags.is_empty());
         assert!(peer.primary_routes.is_empty());
         assert!(peer.location.is_none());
+        assert!(!peer.sharee_node);
         assert_eq!(peer.tailscale_ips.len(), 2);
         assert!(peer.last_seen.is_some());
+    }
+
+    #[test]
+    fn sharee_node_flag_parses() {
+        let peer: PeerStatus = serde_json::from_value(json!({
+            "ID": "nSharee1CNTRL",
+            "ShareeNode": true,
+        }))
+        .unwrap();
+
+        assert!(peer.sharee_node);
     }
 
     #[test]

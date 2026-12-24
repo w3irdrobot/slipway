@@ -22,8 +22,8 @@ use slipway_core::tailscale::{PeerInfo, TailnetSnapshot};
 
 use super::Tailnet;
 use crate::state::{
-    Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name, filter_peers,
-    format_last_seen,
+    Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name, exit_node_label,
+    filter_tailnet_peers, format_last_seen,
 };
 
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_secs(2);
@@ -164,7 +164,7 @@ impl TailnetView {
 
     fn peer_list(&self, snapshot: &TailnetSnapshot, cx: &Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value();
-        let mut peers = filter_peers(&snapshot.peers, &query).peekable();
+        let mut peers = filter_tailnet_peers(&snapshot.peers, &query).peekable();
         let now = Timestamp::now();
         let mut list = v_flex().id("peer-list").flex_1().min_h_0();
         if peers.peek().is_none() {
@@ -283,15 +283,4 @@ impl Render for TailnetView {
                     .child(self.peer_list(snapshot, cx))
             })
     }
-}
-
-fn exit_node_label(snapshot: &TailnetSnapshot) -> Option<String> {
-    let exit = snapshot.exit_node.as_ref()?;
-    let name = snapshot
-        .peers
-        .iter()
-        .find(|peer| peer.id == exit.id)
-        .map_or(exit.id.as_str(), device_name);
-    let availability = if exit.online { "" } else { " (offline)" };
-    Some(format!("Exit node: {name}{availability}"))
 }

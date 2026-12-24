@@ -12,10 +12,6 @@ use super::wire;
 /// dot that `DNSName` carries.
 const MULLVAD_DNS_SUFFIX: &str = ".mullvad.ts.net";
 
-/// Tags containing this marker identify Mullvad nodes when the DNS name does
-/// not.
-const MULLVAD_TAG_MARKER: &str = "mullvad";
-
 /// Go's zero `time.Time` (`0001-01-01T00:00:00Z`) means "never seen". Any
 /// timestamp before the Unix epoch is treated the same way.
 const NEVER_SEEN_BEFORE: Timestamp = Timestamp::UNIX_EPOCH;
@@ -122,6 +118,9 @@ pub struct PeerInfo {
     pub is_exit_node_option: bool,
     pub is_active_exit_node: bool,
     pub is_subnet_router: bool,
+    /// A sharee peer (`ipnstate.PeerStatus.ShareeNode`) that `tailscale status`
+    /// hides by default.
+    pub is_sharee_node: bool,
     pub exit_node_kind: ExitNodeKind,
     pub location: Option<GeoLocation>,
 }
@@ -212,7 +211,7 @@ impl From<wire::Status> for TailnetSnapshot {
 impl From<wire::PeerStatus> for PeerInfo {
     fn from(peer: wire::PeerStatus) -> Self {
         let dns_name = peer.dns_name.trim_end_matches('.').to_owned();
-        let exit_node_kind = classify_exit_node(&dns_name, &peer.tags);
+        let exit_node_kind = classify_exit_node(&dns_name);
         let is_subnet_router = peer
             .primary_routes
             .iter()
@@ -231,6 +230,7 @@ impl From<wire::PeerStatus> for PeerInfo {
             is_exit_node_option: peer.exit_node_option,
             is_active_exit_node: peer.exit_node,
             is_subnet_router,
+            is_sharee_node: peer.sharee_node,
             exit_node_kind,
             location: peer.location.map(GeoLocation::from),
         }
@@ -284,13 +284,11 @@ impl From<wire::Notify> for IpnEvent {
     }
 }
 
-/// Mullvad servers live under `.mullvad.ts.net`; a Mullvad tag is accepted
-/// too in case Tailscale changes the naming.
-fn classify_exit_node(dns_name: &str, tags: &[String]) -> ExitNodeKind {
-    let has_mullvad_dns_name = dns_name.ends_with(MULLVAD_DNS_SUFFIX);
-    let has_mullvad_tag = tags.iter().any(|tag| tag.contains(MULLVAD_TAG_MARKER));
-
-    if has_mullvad_dns_name || has_mullvad_tag {
+/// Matches `tailscale status`, which identifies Mullvad servers by their
+/// `.mullvad.ts.net` DNS suffix rather than tags.
+fn classify_exit_node(dns_name: &str) -> ExitNodeKind {
+    let normalized = dns_name.trim_end_matches('.');
+    if normalized.ends_with(MULLVAD_DNS_SUFFIX) {
         ExitNodeKind::Mullvad
     } else {
         ExitNodeKind::Owned
@@ -350,15 +348,30 @@ mod tests {
         }
 
         #[test]
-        fn mullvad_tag_marks_a_node_as_mullvad() {
+        fn mullvad_dns_name_without_trailing_dot_is_mullvad() {
             let server = peer(json!({
                 "ID": "nMullvadCNTRL",
-                "DNSName": "renamed.example.ts.net.",
-                "Tags": ["tag:mullvad-exit-node"],
+                "DNSName": "ch-zrh-wg-001.mullvad.ts.net",
                 "ExitNodeOption": true,
             }));
 
             assert_eq!(server.exit_node_kind, ExitNodeKind::Mullvad);
+            assert_eq!(
+                classify_exit_node("ch-zrh-wg-001.mullvad.ts.net."),
+                ExitNodeKind::Mullvad
+            );
+        }
+
+        #[test]
+        fn own_device_with_mullvad_tag_stays_owned() {
+            let lab = peer(json!({
+                "ID": "nLabCNTRL",
+                "DNSName": "lab.example.ts.net.",
+                "Tags": ["tag:mullvad-lab"],
+                "ExitNodeOption": true,
+            }));
+
+            assert_eq!(lab.exit_node_kind, ExitNodeKind::Owned);
         }
 
         #[test]
@@ -431,6 +444,15 @@ mod tests {
             assert!(exit.is_exit_node_option);
             assert!(exit.is_active_exit_node);
         }
+
+        #[test]
+        fn sharee_node_flag_carries_over() {
+            let sharee = peer(json!({ "ID": "n1", "ShareeNode": true }));
+            let own = peer(json!({ "ID": "n2" }));
+
+            assert!(sharee.is_sharee_node);
+            assert!(!own.is_sharee_node);
+        }
     }
 
     mod snapshot {
@@ -502,6 +524,32 @@ mod tests {
 
             let ids: Vec<&str> = snapshot.peers.iter().map(|p| p.id.as_str()).collect();
             assert_eq!(ids, ["nZ", "nA", "nB"]);
+        }
+
+        #[test]
+        fn sharee_nodes_are_kept_in_snapshot() {
+            let status: wire::Status = serde_json::from_value(json!({
+                "BackendState": "Running",
+                "Peer": {
+                    "nodekey:own": { "ID": "nOwn", "DNSName": "desk.example.ts.net." },
+                    "nodekey:sharee": {
+                        "ID": "nSharee",
+                        "DNSName": "guest.other.ts.net.",
+                        "ShareeNode": true,
+                    },
+                },
+            }))
+            .unwrap();
+
+            let snapshot = TailnetSnapshot::from(status);
+
+            let sharee = snapshot
+                .peers
+                .iter()
+                .find(|peer| peer.id == NodeId::new("nSharee"))
+                .expect("sharee node should remain in the snapshot");
+            assert!(sharee.is_sharee_node);
+            assert_eq!(snapshot.peers.len(), 2);
         }
 
         #[test]
