@@ -10,8 +10,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Size, Styled as _, Subscription, TaskExt, Window, WindowBounds, WindowOptions,
-    px, size,
+    Result, SharedString, Size, Styled as _, Subscription, Task, Window, WindowBounds,
+    WindowOptions, px, size,
 };
 
 use crate::state::{Action, TailnetState};
@@ -142,17 +142,21 @@ impl Render for Shell {
 
 /// Opens the main window. The router only routes `OpenWindow` here once it
 /// has seen the window close, so there is at most one.
-pub fn open_main_window(tailnet: Tailnet, cx: &mut App) {
+///
+/// The window opens asynchronously; the returned task resolves once it is
+/// open (or has failed). Dropping a pending task cancels the open, so
+/// await it or detach it.
+pub fn open_main_window(tailnet: Tailnet, cx: &mut App) -> Task<Result<()>> {
     let bounds = Bounds::centered(None, WINDOW_SIZE, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..TitleBar::window_options()
     };
 
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    let open = gpui_kit::open_window(options, cx, move |window, cx| {
         cx.new(|cx| Shell::new(tailnet, window, cx))
-    })
-    .detach_and_log_err(cx);
+    });
+    cx.spawn(async move |_| open.await.map(|_| ()))
 }
 
 /// Brings the open main window to the foreground.

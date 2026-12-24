@@ -11,10 +11,12 @@ path = "src/main.rs"
 [dependencies]
 async-channel.workspace = true
 clap.workspace = true
+env_logger.workspace = true
 futures-util.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
 ksni.workspace = true
+log.workspace = true
 slipway-core.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "sync"] }
 url.workspace = true

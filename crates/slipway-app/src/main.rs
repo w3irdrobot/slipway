@@ -10,12 +10,19 @@ use std::{cell::RefCell, rc::Rc};
 
 use clap::Parser as _;
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, QuitMode};
+use log::error;
 use tokio::sync::watch;
 
 use crate::state::{Daemon, TailnetState};
 use crate::tray::{Router, TrayAction, TrayBackend as _};
 
 fn main() {
+    // gpui reports window and renderer failures through the `log` crate;
+    // without a listener they vanish, and a window that never opens looks
+    // like a silent no-op. Default to `warn` so startup stays quiet but
+    // failures print; `RUST_LOG` overrides.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+
     let cli = cli::Cli::parse();
 
     gpui_kit::application()
@@ -28,7 +35,7 @@ fn main() {
             let initial_state = match &updates {
                 Ok(_) => TailnetState::default(),
                 Err(error) => {
-                    eprintln!("slipway: could not start the Tailscale controller ({error})");
+                    error!("could not start the Tailscale controller: {error}");
                     TailnetState {
                         daemon: Daemon::Unavailable,
                         problem: Some("Could not start the Tailscale controller."),
@@ -41,7 +48,7 @@ fn main() {
             let tray_handle = match tray.spawn() {
                 Ok(handle) => Some(handle),
                 Err(error) => {
-                    eprintln!("slipway: tray icon unavailable ({error}); running without it");
+                    error!("tray icon unavailable: {error}; running without it");
                     None
                 }
             };
@@ -64,7 +71,12 @@ fn main() {
             }
 
             if show_window {
-                ui::open_main_window(tailnet.clone(), cx);
+                let on_failure = if tray_running {
+                    OpenFailure::KeepRunning
+                } else {
+                    OpenFailure::Exit
+                };
+                open_window_or_recover(&tailnet, &router, on_failure, cx);
             }
 
             if let Ok(updates) = updates {
@@ -82,6 +94,39 @@ fn main() {
             })
             .detach();
         });
+}
+
+/// What the app does when opening the main window fails.
+#[derive(Clone, Copy)]
+enum OpenFailure {
+    /// Stay running: the tray can open the window again.
+    KeepRunning,
+    /// Exit: without a tray nothing can ever reopen the window, and the
+    /// app would sit headless with no way to see or quit it.
+    Exit,
+}
+
+/// Opens the main window; if that fails, says why and tells the router the
+/// window is closed, so "Open Slipway" tries again instead of focusing a
+/// window that does not exist.
+fn open_window_or_recover(
+    tailnet: &ui::Tailnet,
+    router: &Rc<RefCell<Router>>,
+    on_failure: OpenFailure,
+    cx: &mut App,
+) {
+    let open = ui::open_main_window(tailnet.clone(), cx);
+    let router = router.clone();
+    cx.spawn(async move |_| {
+        if let Err(error) = open.await {
+            error!("could not open the main window: {error}");
+            router.borrow_mut().window_closed();
+            if let OpenFailure::Exit = on_failure {
+                std::process::exit(1);
+            }
+        }
+    })
+    .detach();
 }
 
 async fn apply_tailscale_updates(
@@ -109,7 +154,9 @@ async fn dispatch_tray_commands(
         let action = router.borrow_mut().apply(command);
         match action {
             TrayAction::OpenWindow => {
-                cx.update(|cx| ui::open_main_window(tailnet.clone(), cx));
+                cx.update(|cx| {
+                    open_window_or_recover(&tailnet, &router, OpenFailure::KeepRunning, cx)
+                });
             }
             TrayAction::FocusWindow => {
                 cx.update(ui::activate_main_window);

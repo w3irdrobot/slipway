@@ -370,6 +370,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_open_lets_the_tray_try_again() {
+        // main's failure path reports the never-opened window as closed, so
+        // the next Open Slipway must open rather than focus.
+        let mut router = Router::new(false);
+
+        assert_eq!(
+            router.apply(TrayCommand::OpenWindow),
+            TrayAction::OpenWindow
+        );
+        router.window_closed();
+
+        assert_eq!(
+            router.apply(TrayCommand::OpenWindow),
+            TrayAction::OpenWindow
+        );
+    }
+
+    #[test]
     fn router_passes_non_window_commands_through() {
         let mut router = Router::new(true);
         assert_eq!(
