@@ -2,13 +2,14 @@
 //! `ksni` backend, and the router that turns tray commands into app actions.
 
 use async_channel::Sender;
+use gpui_kit::QuitMode;
 use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
 use slipway_core::tailscale::BackendState;
-use slipway_core::{ConnectionState, Result, SlipwayError};
+use slipway_core::{Result, SlipwayError};
 use tokio::sync::watch;
 
-use crate::state::{Action, TailnetState};
+use crate::state::{Action, Daemon, TailnetState, exit_node_label, local_time};
 
 /// A choice the user made in the tray menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +91,38 @@ pub trait TrayBackend: Send + Sized + 'static {
     /// choices. Commands are sent on the channel the backend was constructed
     /// with.
     fn spawn(self) -> Result<Self::Handle>;
+    /// Unregister the item before another one can be started.
+    fn shutdown(handle: Self::Handle);
+}
+
+pub fn configure<B: TrayBackend>(
+    handle: &mut Option<B::Handle>,
+    enabled: bool,
+    backend: B,
+) -> QuitMode {
+    if enabled && handle.is_none() {
+        match backend.spawn() {
+            Ok(running) => *handle = Some(running),
+            Err(error) => log::error!("tray icon unavailable: {error}"),
+        }
+    } else if !enabled && let Some(running) = handle.take() {
+        B::shutdown(running);
+    }
+    if handle.is_some() {
+        QuitMode::Explicit
+    } else {
+        QuitMode::LastWindowClosed
+    }
+}
+
+pub fn show_at_startup(minimized: bool, mode: QuitMode) -> bool {
+    if minimized && mode == QuitMode::Explicit {
+        return false;
+    }
+    if minimized {
+        log::warn!("--minimized requires a tray icon. Opening Slipway instead.");
+    }
+    true
 }
 
 /// The Linux tray: a `StatusNotifierItem` with a `DBusMenu`, served over
@@ -122,6 +155,10 @@ impl TrayBackend for KsniTray {
         // executor keeps it independent of the GPUI event loop.
         TrayMethods::spawn(self).map_err(|error| SlipwayError::Tray(error.to_string()))
     }
+
+    fn shutdown(handle: Self::Handle) {
+        handle.shutdown().wait();
+    }
 }
 
 impl ksni::Tray for KsniTray {
@@ -136,18 +173,13 @@ impl ksni::Tray for KsniTray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "Slipway".into(),
-            description: self.connection.status.into(),
+            description: self.connection.status.clone(),
             ..Default::default()
         }
     }
 
-    fn icon_name(&self) -> String {
-        let name = match self.connection.state {
-            ConnectionState::Disconnected => "network-disconnect",
-            ConnectionState::Connected => "network-vpn",
-            ConnectionState::ExitNodeActive => "security-high",
-        };
-        name.into()
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        vec![self.connection.state.icon()]
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -175,12 +207,65 @@ fn standard_item(label: &str, command: TrayCommand) -> StandardItem<KsniTray> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayVisualState {
+    Disconnected,
+    Connected,
+    ExitNodeActive,
+    Warning,
+}
+
+impl TrayVisualState {
+    // A circle with a minus, check, routing arrow or exclamation mark.
+    // ksni takes ARGB in network order, with transparent corners.
+    fn icon(self) -> ksni::Icon {
+        let color: u32 = match self {
+            Self::Disconnected => 0xff949ba6,
+            Self::Connected => 0xff10835e,
+            Self::ExitNodeActive => 0xff2665ce,
+            Self::Warning => 0xffdf7300,
+        };
+        let mut data = Vec::with_capacity(32 * 32 * 4);
+        for y in -16i32..16 {
+            for x in -16i32..16 {
+                let mark = match self {
+                    Self::Disconnected => x.abs() <= 8 && y.abs() <= 2,
+                    Self::Connected => {
+                        let check = if x < -3 { x + 9 } else { 3 - x };
+                        (-9..=9).contains(&x) && (y - check).abs() <= 3
+                    }
+                    Self::ExitNodeActive => {
+                        (x.abs() <= 2 && (-8..=9).contains(&y))
+                            || (x.abs() <= 9 && (y + 9 - x.abs()).abs() <= 2)
+                    }
+                    Self::Warning => {
+                        x.abs() <= 2 && ((-10..=2).contains(&y) || (6..=10).contains(&y))
+                    }
+                };
+                let pixel = if x * x + y * y > 225 {
+                    0
+                } else if mark {
+                    0xffffffff
+                } else {
+                    color
+                };
+                data.extend(pixel.to_be_bytes());
+            }
+        }
+        ksni::Icon {
+            width: 32,
+            height: 32,
+            data,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct TrayConnection {
-    state: ConnectionState,
+    state: TrayVisualState,
     action: Action,
     enabled: bool,
-    status: &'static str,
+    status: String,
 }
 
 impl From<&TailnetState> for TrayConnection {
@@ -190,16 +275,46 @@ impl From<&TailnetState> for TrayConnection {
         let running = state
             .snapshot()
             .filter(|snapshot| snapshot.backend_state == BackendState::Running);
-        let connection_state = match running {
-            Some(snapshot) if snapshot.exit_node.is_some() => ConnectionState::ExitNodeActive,
-            Some(_) => ConnectionState::Connected,
-            None => ConnectionState::Disconnected,
+        let exit = running.and_then(|snapshot| snapshot.exit_node.as_ref());
+        let mut lines = vec![state.status_label().to_owned()];
+        if let Some(label) = running.and_then(exit_node_label) {
+            lines.push(label);
+        }
+        if state.operator_required {
+            lines.push("Tailscale operator access required".into());
+        }
+        if let Some(problem) = state.problem {
+            lines.push(problem.into());
+        }
+        if state.rotation.last_failed
+            && let Some(message) = &state.rotation.last_status
+        {
+            lines.push(message.clone());
+        } else if state.rotation.paused {
+            lines.push("Rotation paused".into());
+        } else if let Some(next) = state.next_rotation {
+            lines.push(format!("Next rotation: {}", local_time(next)));
+        }
+
+        let warning = matches!(state.daemon, Daemon::Unavailable)
+            || state.operator_required
+            || state.problem.is_some()
+            || state.rotation.last_failed
+            || exit.is_some_and(|node| !node.online);
+        let connection_state = if warning {
+            TrayVisualState::Warning
+        } else if exit.is_some() {
+            TrayVisualState::ExitNodeActive
+        } else if running.is_some() {
+            TrayVisualState::Connected
+        } else {
+            TrayVisualState::Disconnected
         };
         Self {
             state: connection_state,
             action,
             enabled,
-            status: state.status_label(),
+            status: lines.join("\n"),
         }
     }
 }
@@ -208,15 +323,18 @@ pub async fn sync_connection(
     handle: ksni::blocking::Handle<KsniTray>,
     mut updates: watch::Receiver<TailnetState>,
 ) {
-    let mut previous = TrayConnection::from(&TailnetState::default());
-    while updates.changed().await.is_ok() {
+    let mut previous = None;
+    loop {
         let connection = TrayConnection::from(&*updates.borrow_and_update());
-        if connection != previous {
+        if previous.as_ref() != Some(&connection) {
             let next = connection.clone();
             if handle.update(|tray| tray.connection = next).is_none() {
                 break;
             }
-            previous = connection;
+            previous = Some(connection);
+        }
+        if updates.changed().await.is_err() {
+            break;
         }
     }
 }
@@ -292,23 +410,88 @@ mod tests {
             ..TailnetState::default()
         };
         let mut tray = KsniTray::new(&state, commands);
-        assert_eq!(ksni::Tray::icon_name(&tray), "network-disconnect");
+        let disconnected = ksni::Tray::icon_pixmap(&tray).remove(0);
+        assert_eq!(tray.connection.state, TrayVisualState::Disconnected);
+        assert_eq!(ksni::Tray::tool_tip(&tray).description, "Stopped");
 
         status.backend_state = BackendState::Running;
         state.daemon = Daemon::Ready(status.clone().into());
         state.want_running = Some(true);
         tray.connection = TrayConnection::from(&state);
-        assert_eq!(ksni::Tray::icon_name(&tray), "network-vpn");
+        let connected = ksni::Tray::icon_pixmap(&tray).remove(0);
+        assert_eq!(tray.connection.state, TrayVisualState::Connected);
+        assert_eq!(ksni::Tray::tool_tip(&tray).description, "Running");
 
         status.exit_node = Some(ActiveExitNode {
             id: NodeId::new("exit-node"),
             online: true,
         });
+        state.daemon = Daemon::Ready(status.clone().into());
+        tray.connection = TrayConnection::from(&state);
+        let active = ksni::Tray::icon_pixmap(&tray).remove(0);
+        assert_eq!(tray.connection.state, TrayVisualState::ExitNodeActive);
+        assert_eq!(
+            ksni::Tray::tool_tip(&tray).description,
+            "Running\nExit node: exit-node"
+        );
+
+        status.exit_node.as_mut().unwrap().online = false;
         state.daemon = Daemon::Ready(status.into());
-        let with_exit_node = TrayConnection::from(&state);
-        assert!(with_exit_node != tray.connection);
-        tray.connection = with_exit_node;
-        assert_eq!(ksni::Tray::icon_name(&tray), "security-high");
+        tray.connection = TrayConnection::from(&state);
+        let warning = ksni::Tray::icon_pixmap(&tray).remove(0);
+        assert_eq!(tray.connection.state, TrayVisualState::Warning);
+        assert!(
+            ksni::Tray::tool_tip(&tray)
+                .description
+                .ends_with("(offline)")
+        );
+
+        let mut icons = std::collections::HashSet::new();
+        for icon in [disconnected, connected, active, warning] {
+            assert_eq!((icon.width, icon.height), (32, 32));
+            assert_eq!(icon.data.len(), 32 * 32 * 4);
+            assert!(icon.data.iter().step_by(4).any(|alpha| *alpha == 255));
+            assert!(icons.insert(icon.data));
+        }
+    }
+
+    #[test]
+    fn rotation_failure_overrides_an_online_exit_node() {
+        use slipway_core::tailscale::{ActiveExitNode, NodeId};
+        let mut snapshot = crate::state::tests::snapshot(BackendState::Running);
+        snapshot.exit_node = Some(ActiveExitNode {
+            id: NodeId::new("exit"),
+            online: true,
+        });
+        let mut state = TailnetState {
+            daemon: Daemon::Ready(snapshot.into()),
+            next_rotation: Some(jiff::Timestamp::UNIX_EPOCH),
+            ..Default::default()
+        };
+        assert!(
+            TrayConnection::from(&state)
+                .status
+                .contains("Next rotation:")
+        );
+        state.rotation.last_failed = true;
+        state.rotation.last_status = Some("No online candidates".into());
+        let connection = TrayConnection::from(&state);
+        assert_eq!(connection.state, TrayVisualState::Warning);
+        assert_eq!(
+            connection.status,
+            "Running\nExit node: exit\nNo online candidates"
+        );
+    }
+
+    #[test]
+    fn unavailable_daemon_explains_the_warning() {
+        let state = TailnetState {
+            daemon: Daemon::Unavailable,
+            ..Default::default()
+        };
+        let connection = TrayConnection::from(&state);
+        assert_eq!(connection.state, TrayVisualState::Warning);
+        assert_eq!(connection.status, state.status_label());
     }
 
     #[test]
@@ -331,7 +514,12 @@ mod tests {
         };
         assert_eq!(connection.label, "Disconnect");
         assert!(!connection.enabled);
-        assert_eq!(ksni::Tray::tool_tip(&tray).description, "Running");
+        assert_eq!(tray.connection.state, TrayVisualState::Warning);
+        assert!(
+            ksni::Tray::tool_tip(&tray)
+                .description
+                .contains("operator access required")
+        );
     }
 
     #[test]
@@ -414,11 +602,17 @@ mod tests {
             self.spawned.store(true, Ordering::SeqCst);
             Ok(MockHandle {
                 commands: self.commands,
+                running: self.spawned,
             })
+        }
+
+        fn shutdown(handle: MockHandle) {
+            handle.running.store(false, Ordering::SeqCst);
         }
     }
 
     struct MockHandle {
+        running: Arc<AtomicBool>,
         commands: Sender<TrayCommand>,
     }
 
@@ -427,6 +621,38 @@ mod tests {
         fn choose(&self, command: TrayCommand) {
             self.commands.try_send(command).ok();
         }
+    }
+
+    #[test]
+    fn saved_tray_preference_controls_registration_and_close_behavior() {
+        use crate::config_store::ConfigStore;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut store = ConfigStore::load_from(path.clone());
+        let (commands, _received) = unbounded();
+        let running = Arc::new(AtomicBool::new(false));
+        let mut handle = None;
+        let mut toggle = |enabled| {
+            store
+                .edit_settings(|settings| settings.tray_enabled = enabled)
+                .unwrap();
+            let saved = ConfigStore::load_from(path.clone());
+            assert_eq!(saved.config().tray_enabled, enabled);
+            let backend = MockTray {
+                commands: commands.clone(),
+                spawned: running.clone(),
+            };
+            configure(&mut handle, saved.config().tray_enabled, backend)
+        };
+
+        assert_eq!(toggle(true), QuitMode::Explicit);
+        assert!(running.load(Ordering::SeqCst));
+        let disabled = toggle(false);
+        assert_eq!(disabled, QuitMode::LastWindowClosed);
+        assert!(!running.load(Ordering::SeqCst));
+        assert!(show_at_startup(true, disabled));
+        assert!(!show_at_startup(true, toggle(true)));
+        assert!(running.load(Ordering::SeqCst));
     }
 
     #[test]

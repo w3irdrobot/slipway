@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use slipway_core::tailscale::{
     BackendState, ExitNodeKind, GeoLocation, NodeId, PeerInfo, TailnetSnapshot,
 };
@@ -157,6 +157,13 @@ impl TailnetState {
             )
         })
     }
+}
+
+pub fn local_time(timestamp: Timestamp) -> String {
+    timestamp
+        .to_zoned_datetime(TimeZone::system())
+        .strftime("%a %b %d %H:%M:%S")
+        .to_string()
 }
 
 pub fn device_name(peer: &PeerInfo) -> &str {

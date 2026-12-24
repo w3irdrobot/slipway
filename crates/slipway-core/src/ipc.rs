@@ -4,7 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::{
-    fs::{FileTypeExt, OpenOptionsExt},
+    fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
     net::{UnixListener, UnixStream},
 };
 use std::path::{Path, PathBuf};
@@ -96,6 +96,7 @@ impl Instance {
             fs::remove_file(&self.socket)?;
         }
         let listener = UnixListener::bind(&self.socket)?;
+        fs::set_permissions(&self.socket, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
         Ok(listener)
     }
@@ -139,6 +140,8 @@ mod tests {
             panic!()
         };
         drop(primary.listen().unwrap());
+        let mode = fs::metadata(&primary.socket).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         drop(primary);
         let Launch::Primary(restarted) = launch_in(dir.path(), Command::OpenWindow).unwrap() else {
             panic!()

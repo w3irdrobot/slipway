@@ -119,7 +119,11 @@ impl SlipwayConfig {
 /// Resolves `$XDG_CONFIG_HOME/slipway/config.toml` from the current process
 /// environment, falling back to `$HOME/.config/slipway/config.toml`.
 pub fn default_config_path() -> Result<PathBuf> {
-    config_path_from(
+    Ok(config_home()?.join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME))
+}
+
+pub fn config_home() -> Result<PathBuf> {
+    config_home_from(
         std::env::var_os(XDG_CONFIG_HOME_ENV),
         std::env::var_os(HOME_ENV),
     )
@@ -131,20 +135,23 @@ pub fn config_path_from(
     xdg_config_home: Option<OsString>,
     home: Option<OsString>,
 ) -> Result<PathBuf> {
+    Ok(config_home_from(xdg_config_home, home)?
+        .join(CONFIG_DIR_NAME)
+        .join(CONFIG_FILE_NAME))
+}
+
+fn config_home_from(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Result<PathBuf> {
     if let Some(xdg) = xdg_config_home {
         let xdg_path = PathBuf::from(xdg);
         if xdg_path.is_absolute() {
-            return Ok(xdg_path.join(CONFIG_DIR_NAME).join(CONFIG_FILE_NAME));
+            return Ok(xdg_path);
         }
     }
 
     if let Some(home) = home
         && !home.is_empty()
     {
-        return Ok(PathBuf::from(home)
-            .join(".config")
-            .join(CONFIG_DIR_NAME)
-            .join(CONFIG_FILE_NAME));
+        return Ok(PathBuf::from(home).join(".config"));
     }
 
     Err(SlipwayError::Config(

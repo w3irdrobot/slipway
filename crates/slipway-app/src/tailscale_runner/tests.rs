@@ -534,6 +534,7 @@ async fn empty_group_keeps_exit_and_reports_one_warning() {
         Some(&warning)
     );
     let saved = state_store::load(&dir.path().join("state.toml")).unwrap();
+    assert!(saved.last_failed);
     assert_eq!(saved.last_status.as_ref(), Some(&warning));
     assert!(saved.last_rotated_at.is_none());
     assert_eq!(*sink.0.borrow(), [warning]);
@@ -590,7 +591,9 @@ async fn random_skips_current_and_success_feedback_is_opt_in() {
     second.id = NodeId::new("other");
     controller.client.prefs.lock().unwrap().exit_node_id = Some(first.id.clone());
     controller.client.snapshot.lock().unwrap().peers = vec![first.clone(), second.clone()];
+    controller.state.rotation.last_failed = true;
     controller.rotate(&sink).await.unwrap();
+    assert!(!controller.state.rotation.last_failed);
     assert_eq!(controller.state.exit_node_id, Some(second.id.clone()));
     assert!(sink.0.borrow().is_empty());
     controller.settings.notifications.on_rotation = true;

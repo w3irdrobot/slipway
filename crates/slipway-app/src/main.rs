@@ -1,5 +1,6 @@
 //! Slipway: a Linux tray and desktop app for a Tailscale tailnet.
 
+mod autostart;
 mod cli;
 mod config_store;
 mod notifier;
@@ -18,7 +19,7 @@ use tokio::sync::watch;
 
 use crate::config_store::ConfigStore;
 use crate::state::{Daemon, TailnetState};
-use crate::tray::{Router, TrayAction, TrayBackend as _};
+use crate::tray::{Router, TrayAction};
 
 fn main() -> Result<(), String> {
     // gpui reports window and renderer failures through the `log` crate;
@@ -65,34 +66,48 @@ fn main() -> Result<(), String> {
                     }
                 }
             };
-            let tray = tray::KsniTray::new(&initial_state, commands);
-            let tray_handle = match tray.spawn() {
-                Ok(handle) => Some(handle),
-                Err(error) => {
-                    error!("tray icon unavailable: {error}; running without it");
-                    None
-                }
-            };
             let tailnet = ui::Tailnet {
                 state: cx.new(|_| initial_state),
                 actions,
             };
 
-            // Without a tray there would be nothing to reopen the window.
-            let tray_running = tray_handle.is_some();
-            let show_window = !cli.minimized || !tray_running;
+            let state = tailnet.state.clone();
+            let tray_updates = updates.as_ref().ok().cloned();
+            let mut handle = None;
+            let mut tray_sync = None;
+            let mut configure_tray = move |config: Entity<ConfigStore>, cx: &mut App| {
+                let enabled = config.read(cx).config().tray_enabled;
+                let backend = tray::KsniTray::new(state.read(cx), commands.clone());
+                let mode = tray::configure(&mut handle, enabled, backend);
+                cx.set_quit_mode(mode);
+                if !enabled {
+                    tray_sync.take();
+                } else if tray_sync.is_none()
+                    && let (Some(handle), Some(updates)) = (&handle, &tray_updates)
+                {
+                    tray_sync = Some(
+                        cx.background_executor()
+                            .spawn(tray::sync_connection(handle.clone(), updates.clone())),
+                    );
+                }
+                mode
+            };
+
+            let mode = configure_tray(config.clone(), cx);
+            let show_window = tray::show_at_startup(cli.minimized, mode);
             let router = Rc::new(RefCell::new(Router::new(show_window)));
-            if tray_running {
-                cx.set_quit_mode(QuitMode::Explicit);
-                let closing_router = router.clone();
-                cx.on_window_closed(move |_, _| {
-                    closing_router.borrow_mut().window_closed();
-                })
-                .detach();
-            }
+            let closing_router = router.clone();
+            cx.on_window_closed(move |_, _| {
+                closing_router.borrow_mut().window_closed();
+            })
+            .detach();
+            cx.observe(&config, move |config, cx| {
+                configure_tray(config, cx);
+            })
+            .detach();
 
             if show_window {
-                let on_failure = if tray_running {
+                let on_failure = if mode == QuitMode::Explicit {
                     OpenFailure::KeepRunning
                 } else {
                     OpenFailure::Exit
@@ -103,18 +118,13 @@ fn main() -> Result<(), String> {
             if let Ok(updates) = updates {
                 let state = tailnet.state.clone();
                 let config_updates = config.clone();
-                if let Some(tray) = tray_handle.clone() {
-                    cx.background_executor()
-                        .spawn(tray::sync_connection(tray, updates.clone()))
-                        .detach();
-                }
                 cx.spawn(async move |cx| {
                     apply_tailscale_updates(updates, state, config_updates, cx).await
                 })
                 .detach();
             }
             cx.spawn(async move |cx| {
-                dispatch_tray_commands(command_rx, router, tray_handle, tailnet, config, cx).await
+                dispatch_tray_commands(command_rx, router, tailnet, config, cx).await
             })
             .detach();
         });
@@ -181,7 +191,6 @@ async fn apply_tailscale_updates(
 async fn dispatch_tray_commands(
     commands: async_channel::Receiver<tray::TrayCommand>,
     router: Rc<RefCell<Router>>,
-    tray_handle: Option<ksni::blocking::Handle<tray::KsniTray>>,
     tailnet: ui::Tailnet,
     config: Entity<ConfigStore>,
     cx: &mut AsyncApp,
@@ -204,9 +213,6 @@ async fn dispatch_tray_commands(
                 let _ = tailnet.actions.try_send(crate::state::Action::RotateNow);
             }
             TrayAction::Quit => {
-                if let Some(handle) = &tray_handle {
-                    handle.shutdown();
-                }
                 cx.update(|cx| cx.quit());
                 break;
             }

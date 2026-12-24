@@ -1,7 +1,8 @@
 //! Rotation controls share the same config and controller as the tray.
 
 use super::Tailnet;
-use crate::{config_store::ConfigStore, state::Action};
+use crate::state::local_time;
+use crate::{autostart, config_store::ConfigStore, state::Action};
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -15,7 +16,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
     Subscription, Window, prelude::FluentBuilder as _,
 };
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::Timestamp;
 use slipway_core::config::{RotationConfig, RotationStrategy, SlipwayConfig};
 use slipway_core::rotation::Schedule;
 
@@ -23,14 +24,18 @@ pub struct SettingsView {
     tailnet: Tailnet,
     config: Entity<ConfigStore>,
     schedule: Entity<InputState>,
+    autostart: bool,
+    autostart_error: Option<String>,
     _subscriptions: [Subscription; 3],
 }
 
-fn local_time(timestamp: Timestamp) -> String {
-    timestamp
-        .to_zoned_datetime(TimeZone::system())
-        .strftime("%a %b %d %H:%M:%S")
-        .to_string()
+fn with_schedule(mut rotation: RotationConfig, value: &str) -> RotationConfig {
+    rotation.interval = Some(value.to_owned());
+    rotation.cron = None;
+    if value.contains(char::is_whitespace) && Schedule::parse(&rotation).is_err() {
+        rotation.cron = rotation.interval.take();
+    }
+    rotation
 }
 
 impl SettingsView {
@@ -56,7 +61,10 @@ impl SettingsView {
             cx.observe(&config, |_, _, cx| cx.notify()),
             cx.subscribe(&schedule, |_, _, _: &InputEvent, cx| cx.notify()),
         ];
+        let login = autostart::entry().and_then(|path| Ok(autostart::enabled(&path)?));
         Self {
+            autostart: login.as_ref().is_ok_and(|enabled| *enabled),
+            autostart_error: login.err().map(|err| err.to_string()),
             tailnet,
             config,
             schedule,
@@ -65,19 +73,14 @@ impl SettingsView {
     }
 
     fn draft(&self, cx: &Context<Self>) -> RotationConfig {
-        let mut rotation = self.config.read(cx).config().rotation.clone();
         let raw = self.schedule.read(cx).value();
-        let value = raw.trim().to_owned();
-        let cron = value.split_whitespace().count() > 1;
-        rotation.interval = (!cron).then(|| value.clone());
-        rotation.cron = cron.then_some(value);
-        rotation
+        with_schedule(self.config.read(cx).config().rotation.clone(), raw.trim())
     }
 
     fn save(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut SlipwayConfig)) {
         self.config.update(cx, |store, cx| {
             if let Err(error) = store.edit_settings(change) {
-                log::warn!("Cannot update rotation settings: {error}");
+                log::warn!("Cannot update settings: {error}");
             }
             cx.notify();
         });
@@ -234,6 +237,36 @@ impl Render for SettingsView {
                     ),
             )
             .child(validation)
+            .child("Desktop")
+            .child(
+                Switch::new("tray-icon")
+                    .small()
+                    .label("Show tray icon and keep running when closed")
+                    .checked(settings.tray_enabled)
+                    .disabled(!writable)
+                    .on_change(cx.listener(|view, enabled: &bool, _, cx| {
+                        view.save(cx, |settings| settings.tray_enabled = *enabled);
+                    })),
+            )
+            .child(
+                Switch::new("autostart")
+                    .small()
+                    .label("Start Slipway at login")
+                    .checked(self.autostart)
+                    .on_change(cx.listener(|view, enabled: &bool, _, cx| {
+                        let result = autostart::entry()
+                            .and_then(|path| Ok(autostart::set(&path, *enabled)?));
+                        match result {
+                            Ok(()) => {
+                                view.autostart = *enabled;
+                                view.autostart_error = None;
+                            }
+                            Err(err) => view.autostart_error = Some(err.to_string()),
+                        }
+                        cx.notify();
+                    })),
+            )
+            .children(self.autostart_error.clone())
             .child("Desktop notifications");
         let prefs = &settings.notifications;
         for (id, label, checked) in [
@@ -260,5 +293,20 @@ impl Render for SettingsView {
             );
         }
         content.size_full().overflow_y_scrollbar()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compound_intervals_and_cron_share_the_schedule_field() {
+        let interval = with_schedule(RotationConfig::default(), "1h 30m");
+        assert!(
+            matches!(Schedule::parse(&interval), Ok(Schedule::Interval(duration)) if duration.as_secs() == 5400)
+        );
+        let cron = with_schedule(interval, "*/15 * * * *");
+        assert!(matches!(Schedule::parse(&cron), Ok(Schedule::Cron(_))));
     }
 }

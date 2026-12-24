@@ -17,6 +17,7 @@ pub struct RotationState {
     /// Anchors the first interval and records skipped ticks independently of success.
     pub scheduled_from: Option<Timestamp>,
     pub last_status: Option<String>,
+    pub last_failed: bool,
     pub last_rotated_at: Option<Timestamp>,
     pub last_node_id: Option<NodeId>,
     pub round_robin_index: usize,

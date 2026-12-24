@@ -59,6 +59,7 @@ where
                 }
             }
             Err(err) => {
+                self.state.rotation.last_failed = true;
                 self.state.rotation.last_status =
                     Some(format!("Cannot load rotation state: {err}"));
                 self.state.rotation.paused = true;
@@ -80,6 +81,7 @@ where
         if self.scheduler.next().is_some()
             && let Err(error) = self.save_rotation()
         {
+            self.state.rotation.last_failed = true;
             self.state.rotation.last_status = Some(error);
         }
     }
@@ -90,6 +92,7 @@ where
             &self.state.rotation,
             Timestamp::now(),
         ) {
+            self.state.rotation.last_failed = true;
             self.state.rotation.last_status = Some(error);
         }
         self.state.next_rotation = self.scheduler.next();
@@ -111,6 +114,7 @@ where
         }
         if let Err(err) = self.save_rotation() {
             self.state.rotation.paused = true;
+            self.state.rotation.last_failed = true;
             self.state.rotation.last_status = Some(err);
             self.state.problem = Some("Could not save rotation state. Check Rotation & Settings.");
             self.reset_schedule();
@@ -125,6 +129,7 @@ where
         let message = match &result {
             Ok(message) | Err(message) => message.clone(),
         };
+        self.state.rotation.last_failed = result.is_err();
         self.state.rotation.last_status = Some(message.clone());
         // Advance past a failed tick as well, without claiming a successful switch.
         self.state.rotation.scheduled_from = Some(Timestamp::now());
@@ -132,6 +137,7 @@ where
             Ok(()) => result,
             Err(error) => {
                 let warning = format!("{message} {error}");
+                self.state.rotation.last_failed = true;
                 self.state.rotation.last_status = Some(warning.clone());
                 Err(warning)
             }
