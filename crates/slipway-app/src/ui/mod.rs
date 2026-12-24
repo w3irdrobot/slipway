@@ -1,5 +1,6 @@
 //! The main window shell.
 
+mod exit_nodes_view;
 mod tailnet_view;
 
 use gpui_kit::component::{
@@ -14,7 +15,9 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 
+use crate::config_store::ConfigStore;
 use crate::state::{Action, TailnetState};
+use exit_nodes_view::ExitNodesView;
 use tailnet_view::TailnetView;
 
 #[derive(Clone)]
@@ -61,7 +64,7 @@ impl ShellTab {
     fn placeholder(self) -> &'static str {
         match self {
             Self::Tailnet => unreachable!("Tailnet has a live view"),
-            Self::ExitNodes => "Exit-node groups and the node browser land here.",
+            Self::ExitNodes => unreachable!("Exit Nodes has a live view"),
             Self::RotationSettings => "Rotation schedules and settings land here.",
         }
     }
@@ -71,21 +74,31 @@ impl ShellTab {
 pub struct Shell {
     tab: ShellTab,
     tailnet: Entity<TailnetView>,
+    exit_nodes: Entity<ExitNodesView>,
     /// Re-syncs the theme when the system light/dark mode changes.
     _appearance: Subscription,
 }
 
 impl Shell {
-    fn new(tailnet: Tailnet, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        tailnet: Tailnet,
+        config: Entity<ConfigStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Follow the system light/dark theme, now and on every change.
         Theme::sync_system_appearance(Some(window), cx);
         let appearance = window.observe_window_appearance(|window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
         });
 
+        let exit_nodes = cx.new(|cx| ExitNodesView::new(tailnet.clone(), config, window, cx));
+        let tailnet = cx.new(|cx| TailnetView::new(tailnet, window, cx));
+
         Self {
             tab: ShellTab::default(),
-            tailnet: cx.new(|cx| TailnetView::new(tailnet, window, cx)),
+            tailnet,
+            exit_nodes,
             _appearance: appearance,
         }
     }
@@ -118,6 +131,7 @@ impl Shell {
         let content = v_flex().flex_1().min_h_0().overflow_hidden();
         match self.tab {
             ShellTab::Tailnet => content.child(self.tailnet.clone()),
+            ShellTab::ExitNodes => content.child(self.exit_nodes.clone()),
             tab => content
                 .items_center()
                 .justify_center()
@@ -146,7 +160,11 @@ impl Render for Shell {
 /// The window opens asynchronously; the returned task resolves once it is
 /// open (or has failed). Dropping a pending task cancels the open, so
 /// await it or detach it.
-pub fn open_main_window(tailnet: Tailnet, cx: &mut App) -> Task<Result<()>> {
+pub fn open_main_window(
+    tailnet: Tailnet,
+    config: Entity<ConfigStore>,
+    cx: &mut App,
+) -> Task<Result<()>> {
     let bounds = Bounds::centered(None, WINDOW_SIZE, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -154,7 +172,7 @@ pub fn open_main_window(tailnet: Tailnet, cx: &mut App) -> Task<Result<()>> {
     };
 
     let open = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Shell::new(tailnet, window, cx))
+        cx.new(|cx| Shell::new(tailnet, config, window, cx))
     });
     cx.spawn(async move |_| open.await.map(|_| ()))
 }

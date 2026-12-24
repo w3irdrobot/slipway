@@ -5,6 +5,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use super::wire;
 
@@ -18,7 +19,8 @@ const NEVER_SEEN_BEFORE: Timestamp = Timestamp::UNIX_EPOCH;
 
 /// A node's stable ID, e.g. `nXXXXXXCNTRL`. Unlike hostnames, this survives
 /// renames, so it is what exit-node selection and groups store.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct NodeId(String);
 
 impl NodeId {

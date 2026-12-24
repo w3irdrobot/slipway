@@ -1,21 +1,23 @@
+use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
-    scroll::ScrollableElement as _,
+    scroll::Scrollbar,
     tag::Tag,
-    v_flex,
+    v_flex, v_virtual_list,
 };
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Div, ElementId, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, ClipboardItem, Context, Div, ElementId, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Size, Styled as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px, size,
 };
 use jiff::Timestamp;
 use slipway_core::tailscale::{PeerInfo, TailnetSnapshot};
@@ -27,10 +29,15 @@ use crate::state::{
 };
 
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_secs(2);
+const PEER_ROW_BASE_HEIGHT: Pixels = px(84.);
+const PEER_DNS_LINE_HEIGHT: Pixels = px(20.);
+const PEER_IPS_LINE_HEIGHT: Pixels = px(36.);
+const PEER_EXTRA_TAGS_HEIGHT: Pixels = px(28.);
 
 pub(super) struct TailnetView {
     tailnet: Tailnet,
     search: Entity<InputState>,
+    peer_scroll: VirtualListScrollHandle,
     copied: Option<ElementId>,
     copy_timer: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
@@ -51,6 +58,7 @@ impl TailnetView {
         Self {
             tailnet,
             search,
+            peer_scroll: VirtualListScrollHandle::new(),
             copied: None,
             copy_timer: None,
             _subscriptions: subscriptions,
@@ -124,12 +132,13 @@ impl TailnetView {
             action.label()
         };
         let actions = self.tailnet.actions.clone();
+        let button_action = action.clone();
         let button = Button::new("connection-action")
             .primary()
             .label(action_label)
-            .disabled(!state.allows(action))
+            .disabled(!state.allows(&action))
             .on_click(move |_, _, _| {
-                let _ = actions.try_send(action);
+                let _ = actions.try_send(button_action.clone());
             });
 
         v_flex()
@@ -162,27 +171,63 @@ impl TailnetView {
             )
     }
 
-    fn peer_list(&self, snapshot: &TailnetSnapshot, cx: &Context<Self>) -> impl IntoElement {
+    fn peer_list(&self, snapshot: &TailnetSnapshot, cx: &Context<Self>) -> AnyElement {
         let query = self.search.read(cx).value();
-        let mut peers = filter_tailnet_peers(&snapshot.peers, &query).peekable();
-        let now = Timestamp::now();
-        let mut list = v_flex().id("peer-list").flex_1().min_h_0();
-        if peers.peek().is_none() {
+        let peers: Rc<Vec<PeerInfo>> = Rc::new(
+            filter_tailnet_peers(&snapshot.peers, &query)
+                .cloned()
+                .collect(),
+        );
+        if peers.is_empty() {
             let message = if query.trim().is_empty() {
                 "No peers to display."
             } else {
                 "No peers match your search."
             };
-            list = list.child(
-                div()
-                    .p_2()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(message),
-            );
+            return v_flex()
+                .id("peer-list")
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .p_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(message),
+                )
+                .into_any_element();
         }
 
-        list.children(peers.map(|peer| self.peer_row(peer, now, cx)))
-            .overflow_y_scrollbar()
+        let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            peers
+                .iter()
+                .map(|peer| size(px(0.), peer_row_height(peer)))
+                .collect(),
+        );
+        let now = Timestamp::now();
+        let list = v_virtual_list(
+            cx.entity(),
+            "peer-list",
+            item_sizes,
+            move |view, visible_range: Range<usize>, _window, cx| {
+                visible_range
+                    .map(|index| {
+                        let Some(peer) = peers.get(index) else {
+                            return div().into_any_element();
+                        };
+                        view.peer_row(peer, now, cx).into_any_element()
+                    })
+                    .collect::<Vec<AnyElement>>()
+            },
+        )
+        .track_scroll(&self.peer_scroll);
+
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .child(Scrollbar::vertical(&self.peer_scroll).viewport_from_layout())
+            .into_any_element()
     }
 
     fn peer_row(&self, peer: &PeerInfo, now: Timestamp, cx: &Context<Self>) -> impl IntoElement {
@@ -234,6 +279,8 @@ impl TailnetView {
 
         let name = device_name(peer);
         v_flex()
+            .w_full()
+            .h(peer_row_height(peer))
             .border_t_1()
             .border_color(cx.theme().border)
             .px_2()
@@ -252,6 +299,21 @@ impl TailnetView {
             .child(details)
             .when(!peer.tailscale_ips.is_empty(), |row| row.child(addresses))
     }
+}
+
+fn peer_row_height(peer: &PeerInfo) -> Pixels {
+    let name = device_name(peer);
+    let mut height = PEER_ROW_BASE_HEIGHT;
+    if !peer.dns_name.is_empty() && peer.dns_name != name {
+        height += PEER_DNS_LINE_HEIGHT;
+    }
+    if !peer.tailscale_ips.is_empty() {
+        height += PEER_IPS_LINE_HEIGHT;
+    }
+    if peer.tags.len() > 3 {
+        height += PEER_EXTRA_TAGS_HEIGHT;
+    }
+    height
 }
 
 impl Render for TailnetView {

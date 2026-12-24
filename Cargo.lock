@@ -6380,6 +6380,7 @@ dependencies = [
  "log",
  "serde_json",
  "slipway-core",
+ "tempfile",
  "tokio",
  "url",
 ]
@@ -6401,6 +6402,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

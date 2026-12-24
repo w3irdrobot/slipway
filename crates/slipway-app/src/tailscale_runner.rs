@@ -8,8 +8,8 @@ use std::time::Duration;
 use async_channel::Receiver;
 use futures_util::StreamExt as _;
 use slipway_core::tailscale::{
-    IpnEvent, LocalUser, PrefsSnapshot, TailscaleClient, TailscaleError, UnixLocalApiClient,
-    check_operator_access,
+    IpnEvent, LocalUser, NodeId, PrefsSnapshot, TailscaleClient, TailscaleError,
+    UnixLocalApiClient, check_operator_access,
 };
 use tokio::process::Command;
 use tokio::sync::watch;
@@ -23,8 +23,16 @@ const REFRESH_RETRY: Duration = Duration::from_secs(2);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_URL_MISSING: &str = "Tailscale did not send a sign-in link. Try signing in again.";
 const WATCH_UPDATE_MISSED: &str = "Missed a Tailscale update. Refreshing status.";
+const NO_SUGGESTED_EXIT_NODE: &str = "Tailscale could not suggest an exit node right now.";
 
-pub fn start(actions: Receiver<Action>) -> std::io::Result<watch::Receiver<TailnetState>> {
+/// Room for a few queued UI actions; an exit-node switch can enqueue a second
+/// write (restoring LAN access) behind the first.
+pub(crate) const ACTION_QUEUE_CAPACITY: usize = 8;
+
+pub fn start(
+    actions: Receiver<Action>,
+    initial_allow_lan_access: Option<bool>,
+) -> std::io::Result<watch::Receiver<TailnetState>> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -36,6 +44,7 @@ pub fn start(actions: Receiver<Action>) -> std::io::Result<watch::Receiver<Tailn
                 UnixLocalApiClient::from_env(),
                 LocalUser::current(),
                 open_browser,
+                initial_allow_lan_access,
             );
             runtime.block_on(controller.run(actions, updates));
         })?;
@@ -48,6 +57,7 @@ struct Controller<C, B> {
     browser: B,
     state: TailnetState,
     prefs: Option<PrefsSnapshot>,
+    preferred_allow_lan_access: Option<bool>,
     write_denied: bool,
     retry_at: Option<Instant>,
     login_deadline: Option<Instant>,
@@ -58,13 +68,14 @@ where
     C: TailscaleClient,
     B: FnMut(&Url) -> std::io::Result<()>,
 {
-    fn new(client: C, user: LocalUser, browser: B) -> Self {
+    fn new(client: C, user: LocalUser, browser: B, initial_allow_lan_access: Option<bool>) -> Self {
         Self {
             client,
             user,
             browser,
             state: TailnetState::default(),
             prefs: None,
+            preferred_allow_lan_access: initial_allow_lan_access,
             write_denied: false,
             retry_at: None,
             login_deadline: None,
@@ -164,6 +175,8 @@ where
             }
             Err(error) => {
                 self.state.want_running = None;
+                self.state.exit_node_id = None;
+                self.state.allow_lan_access = None;
                 self.state.operator_required |=
                     matches!(error, Some(TailscaleError::OperatorRequired { .. }));
             }
@@ -171,38 +184,134 @@ where
     }
 
     fn apply_prefs(&mut self, prefs: PrefsSnapshot) {
-        if let Some(previous) = &self.prefs
-            && previous.operator_user != prefs.operator_user
-        {
-            self.write_denied = false;
+        if let Some(previous) = &self.prefs {
+            if previous.operator_user != prefs.operator_user {
+                self.write_denied = false;
+            }
+            let lan_changed = previous.allow_lan_access != prefs.allow_lan_access;
+            if lan_changed && (prefs.exit_node_id.is_some() || prefs.allow_lan_access) {
+                self.preferred_allow_lan_access = Some(prefs.allow_lan_access);
+            }
+        } else if prefs.allow_lan_access {
+            self.preferred_allow_lan_access = Some(true);
         }
 
         self.state.want_running = Some(prefs.want_running);
+        self.state.exit_node_id = prefs.exit_node_id.clone();
+        self.state.allow_lan_access = Some(prefs.allow_lan_access);
         self.state.operator_required =
             self.write_denied || check_operator_access(&prefs, &self.user).is_err();
         self.prefs = Some(prefs);
     }
 
+    fn desired_allow_lan_access(&self) -> Option<bool> {
+        self.preferred_allow_lan_access
+            .or_else(|| self.prefs.as_ref().map(|prefs| prefs.allow_lan_access))
+    }
+
     async fn on_action(&mut self, action: Action) {
-        if !self.state.allows(action) {
+        if !self.state.allows(&action) {
             return;
         }
 
         self.state.problem = None;
-        let result = match action {
-            Action::Connect => request(self.client.connect()).await.map(Some),
-            Action::Disconnect => request(self.client.disconnect()).await.map(Some),
-            Action::SignIn => request(self.client.login_interactive())
-                .await
-                .map(|()| None),
-        };
+        match action {
+            Action::Connect => {
+                self.apply_prefs_write(request(self.client.connect()).await)
+                    .await
+            }
+            Action::Disconnect => {
+                self.apply_prefs_write(request(self.client.disconnect()).await)
+                    .await
+            }
+            Action::SignIn => self.start_login().await,
+            Action::SetExitNode(node_id) => {
+                let desired_lan = self.desired_allow_lan_access();
+                self.select_exit_node_preserving_lan(&node_id, desired_lan)
+                    .await;
+            }
+            Action::ClearExitNode => {
+                if let Some(allow) = self.desired_allow_lan_access() {
+                    self.preferred_allow_lan_access = Some(allow);
+                }
+                self.apply_prefs_write(request(self.client.clear_exit_node()).await)
+                    .await;
+            }
+            Action::UseSuggestedExitNode => {
+                let desired_lan = self.desired_allow_lan_access();
+                match request(self.client.suggest_exit_node()).await {
+                    Ok(suggestion) if suggestion.id.as_str().is_empty() => {
+                        self.state.problem = Some(NO_SUGGESTED_EXIT_NODE);
+                    }
+                    Ok(suggestion) => {
+                        self.select_exit_node_preserving_lan(&suggestion.id, desired_lan)
+                            .await;
+                    }
+                    Err(error) => self.handle_write_error(error, NO_SUGGESTED_EXIT_NODE),
+                }
+            }
+            Action::SetAllowLanAccess(allow) => {
+                match request(self.client.set_allow_lan_access(allow)).await {
+                    Ok(prefs) => {
+                        self.preferred_allow_lan_access = Some(allow);
+                        self.apply_prefs(prefs);
+                        self.refresh().await;
+                    }
+                    Err(error) => self.handle_write_error(
+                        error,
+                        "Tailscale could not update LAN access. Try again.",
+                    ),
+                }
+            }
+        }
+    }
 
+    async fn select_exit_node_preserving_lan(
+        &mut self,
+        node_id: &NodeId,
+        desired_lan: Option<bool>,
+    ) {
+        let result = request(self.client.set_exit_node(node_id)).await;
+        let prefs = match result {
+            Ok(prefs) => prefs,
+            Err(error) => {
+                self.handle_write_error(error, "Tailscale could not switch exit nodes. Try again.");
+                return;
+            }
+        };
+        if let Some(desired) = desired_lan.filter(|&desired| prefs.allow_lan_access != desired) {
+            match request(self.client.set_allow_lan_access(desired)).await {
+                Ok(updated) => self.apply_prefs(updated),
+                Err(error) => {
+                    self.apply_prefs(prefs);
+                    self.handle_write_error(
+                        error,
+                        "Switched exit nodes, but could not restore Allow LAN Access.",
+                    );
+                }
+            }
+        } else {
+            self.apply_prefs(prefs);
+        }
+        self.refresh().await;
+    }
+
+    async fn apply_prefs_write(&mut self, result: Result<PrefsSnapshot, Option<TailscaleError>>) {
         match result {
-            Ok(Some(prefs)) => {
+            Ok(prefs) => {
                 self.apply_prefs(prefs);
                 self.refresh().await;
             }
-            Ok(None) => {
+            Err(error) => self.handle_write_error(
+                error,
+                "Tailscale could not complete the request. Try again.",
+            ),
+        }
+    }
+
+    async fn start_login(&mut self) {
+        match request(self.client.login_interactive()).await {
+            Ok(()) => {
                 self.state.login_pending = true;
                 self.login_deadline = Some(Instant::now() + LOGIN_TIMEOUT);
                 // The bus sends BrowseToURL. Status can also have a link ready
@@ -213,25 +322,32 @@ where
                     self.handoff_login(&url);
                 }
             }
-            Err(Some(TailscaleError::OperatorRequired { .. })) => {
+            Err(error) => self.handle_write_error(
+                error,
+                "Tailscale could not complete the request. Try again.",
+            ),
+        }
+    }
+
+    fn handle_write_error(&mut self, error: Option<TailscaleError>, fallback: &'static str) {
+        match error {
+            Some(TailscaleError::OperatorRequired { .. }) => {
                 self.write_denied = true;
                 self.state.operator_required = true;
             }
-            Err(Some(
-                TailscaleError::DaemonUnavailable { .. } | TailscaleError::Transport { .. },
-            )) => {
+            Some(TailscaleError::DaemonUnavailable { .. } | TailscaleError::Transport { .. }) => {
                 self.unavailable();
                 self.retry_at = Some(Instant::now() + REFRESH_RETRY);
             }
-            Err(None) => {
+            None => {
                 self.state.want_running = None;
                 self.state.problem = Some(
                     "Tailscale took too long to respond. Check the connection state before trying again.",
                 );
                 self.retry_at = Some(Instant::now() + REFRESH_RETRY);
             }
-            Err(Some(_)) => {
-                self.state.problem = Some("Tailscale could not complete the request. Try again.");
+            Some(_) => {
+                self.state.problem = Some(fallback);
             }
         }
     }

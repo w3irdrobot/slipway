@@ -1,6 +1,7 @@
 //! Slipway: a Linux tray and desktop app for a Tailscale tailnet.
 
 mod cli;
+mod config_store;
 mod state;
 mod tailscale_runner;
 mod tray;
@@ -13,6 +14,7 @@ use gpui_kit::{App, AppContext as _, AsyncApp, Entity, QuitMode};
 use log::error;
 use tokio::sync::watch;
 
+use crate::config_store::ConfigStore;
 use crate::state::{Daemon, TailnetState};
 use crate::tray::{Router, TrayAction, TrayBackend as _};
 
@@ -30,8 +32,13 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
 
-            let (actions, action_rx) = async_channel::bounded(1);
-            let updates = tailscale_runner::start(action_rx);
+            let config_store = ConfigStore::load_default();
+            let initial_allow_lan = config_store.initial_allow_lan_access();
+            let config = cx.new(|_| config_store);
+
+            let (actions, action_rx) =
+                async_channel::bounded(tailscale_runner::ACTION_QUEUE_CAPACITY);
+            let updates = tailscale_runner::start(action_rx, initial_allow_lan);
             let initial_state = match &updates {
                 Ok(_) => TailnetState::default(),
                 Err(error) => {
@@ -76,7 +83,7 @@ fn main() {
                 } else {
                     OpenFailure::Exit
                 };
-                open_window_or_recover(&tailnet, &router, on_failure, cx);
+                open_window_or_recover(&tailnet, &config, &router, on_failure, cx);
             }
 
             if let Ok(updates) = updates {
@@ -90,7 +97,7 @@ fn main() {
                     .detach();
             }
             cx.spawn(async move |cx| {
-                dispatch_tray_commands(command_rx, router, tray_handle, tailnet, cx).await
+                dispatch_tray_commands(command_rx, router, tray_handle, tailnet, config, cx).await
             })
             .detach();
         });
@@ -111,11 +118,12 @@ enum OpenFailure {
 /// window that does not exist.
 fn open_window_or_recover(
     tailnet: &ui::Tailnet,
+    config: &Entity<ConfigStore>,
     router: &Rc<RefCell<Router>>,
     on_failure: OpenFailure,
     cx: &mut App,
 ) {
-    let open = ui::open_main_window(tailnet.clone(), cx);
+    let open = ui::open_main_window(tailnet.clone(), config.clone(), cx);
     let router = router.clone();
     cx.spawn(async move |_| {
         if let Err(error) = open.await {
@@ -148,6 +156,7 @@ async fn dispatch_tray_commands(
     router: Rc<RefCell<Router>>,
     tray_handle: Option<ksni::blocking::Handle<tray::KsniTray>>,
     tailnet: ui::Tailnet,
+    config: Entity<ConfigStore>,
     cx: &mut AsyncApp,
 ) {
     while let Ok(command) = commands.recv().await {
@@ -155,7 +164,7 @@ async fn dispatch_tray_commands(
         match action {
             TrayAction::OpenWindow => {
                 cx.update(|cx| {
-                    open_window_or_recover(&tailnet, &router, OpenFailure::KeepRunning, cx)
+                    open_window_or_recover(&tailnet, &config, &router, OpenFailure::KeepRunning, cx)
                 });
             }
             TrayAction::FocusWindow => {

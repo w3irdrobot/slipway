@@ -3,24 +3,34 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use slipway_core::tailscale::{BackendState, ExitNodeKind, GeoLocation, PeerInfo, TailnetSnapshot};
+use slipway_core::tailscale::{
+    BackendState, ExitNodeKind, GeoLocation, NodeId, PeerInfo, TailnetSnapshot,
+};
 use url::Url;
 
 pub const OPERATOR_SETUP_COMMAND: &str = "sudo tailscale set --operator=$USER";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Connect,
     Disconnect,
     SignIn,
+    SetExitNode(NodeId),
+    ClearExitNode,
+    UseSuggestedExitNode,
+    SetAllowLanAccess(bool),
 }
 
 impl Action {
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::Connect => "Connect",
             Self::Disconnect => "Disconnect",
             Self::SignIn => "Sign in",
+            Self::SetExitNode(_) => "Use exit node",
+            Self::ClearExitNode => "Clear exit node",
+            Self::UseSuggestedExitNode => "Use suggested",
+            Self::SetAllowLanAccess(_) => "Allow LAN access",
         }
     }
 }
@@ -37,6 +47,8 @@ pub enum Daemon {
 pub struct TailnetState {
     pub daemon: Daemon,
     pub want_running: Option<bool>,
+    pub exit_node_id: Option<NodeId>,
+    pub allow_lan_access: Option<bool>,
     pub operator_required: bool,
     pub login_pending: bool,
     pub problem: Option<&'static str>,
@@ -81,7 +93,7 @@ impl TailnetState {
         }
     }
 
-    pub fn allows(&self, action: Action) -> bool {
+    pub fn allows(&self, action: &Action) -> bool {
         if self.operator_required || self.login_pending || self.want_running.is_none() {
             return false;
         }
@@ -90,12 +102,34 @@ impl TailnetState {
             return false;
         };
         match snapshot.backend_state {
-            BackendState::Running | BackendState::Stopped | BackendState::Starting => {
-                action == self.connection_action()
-            }
-            BackendState::NeedsLogin | BackendState::NoState => action == Action::SignIn,
+            BackendState::Running => match action {
+                Action::Connect | Action::Disconnect => *action == self.connection_action(),
+                Action::SetExitNode(_)
+                | Action::ClearExitNode
+                | Action::UseSuggestedExitNode
+                | Action::SetAllowLanAccess(_) => true,
+                Action::SignIn => false,
+            },
+            BackendState::Stopped | BackendState::Starting => match action {
+                Action::Connect | Action::Disconnect => *action == self.connection_action(),
+                Action::SetExitNode(_) | Action::ClearExitNode | Action::SetAllowLanAccess(_) => {
+                    true
+                }
+                Action::UseSuggestedExitNode | Action::SignIn => false,
+            },
+            BackendState::NeedsLogin | BackendState::NoState => *action == Action::SignIn,
             _ => false,
         }
+    }
+
+    pub fn allows_exit_node_switch(&self) -> bool {
+        self.allows(&Action::ClearExitNode)
+    }
+
+    pub fn active_exit_node_id(&self) -> Option<&NodeId> {
+        self.snapshot()
+            .and_then(|snapshot| snapshot.exit_node.as_ref().map(|exit| &exit.id))
+            .or(self.exit_node_id.as_ref())
     }
 
     pub fn needs_login(&self) -> bool {
@@ -175,7 +209,7 @@ pub fn exit_node_label(snapshot: &TailnetSnapshot) -> Option<String> {
     }
 }
 
-fn format_location(location: &GeoLocation) -> Option<String> {
+pub fn format_location(location: &GeoLocation) -> Option<String> {
     let city = non_empty_trimmed(&location.city).or_else(|| non_empty_trimmed(&location.city_code));
     let country =
         non_empty_trimmed(&location.country).or_else(|| non_empty_trimmed(&location.country_code));

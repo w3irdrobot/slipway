@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use crate::state::{Action, TailnetState};
 
 /// A choice the user made in the tray menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
     /// Connect or disconnect Tailscale.
     ToggleConnect(Action),
@@ -151,7 +151,7 @@ impl ksni::Tray for KsniTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let command = TrayCommand::ToggleConnect(self.connection.action);
+        let command = TrayCommand::ToggleConnect(self.connection.action.clone());
         let mut connection = standard_item(self.connection.action.label(), command);
         connection.enabled = self.connection.enabled;
         vec![
@@ -170,12 +170,12 @@ fn menu_item(label: &str, command: TrayCommand) -> MenuItem<KsniTray> {
 fn standard_item(label: &str, command: TrayCommand) -> StandardItem<KsniTray> {
     StandardItem {
         label: label.into(),
-        activate: Box::new(move |tray: &mut KsniTray| tray.send_command(command)),
+        activate: Box::new(move |tray: &mut KsniTray| tray.send_command(command.clone())),
         ..Default::default()
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct TrayConnection {
     state: ConnectionState,
     action: Action,
@@ -186,6 +186,7 @@ struct TrayConnection {
 impl From<&TailnetState> for TrayConnection {
     fn from(state: &TailnetState) -> Self {
         let action = state.connection_action();
+        let enabled = state.allows(&action);
         let running = state
             .snapshot()
             .filter(|snapshot| snapshot.backend_state == BackendState::Running);
@@ -197,7 +198,7 @@ impl From<&TailnetState> for TrayConnection {
         Self {
             state: connection_state,
             action,
-            enabled: state.allows(action),
+            enabled,
             status: state.status_label(),
         }
     }
@@ -211,7 +212,8 @@ pub async fn sync_connection(
     while updates.changed().await.is_ok() {
         let connection = TrayConnection::from(&*updates.borrow_and_update());
         if connection != previous {
-            if handle.update(|tray| tray.connection = connection).is_none() {
+            let next = connection.clone();
+            if handle.update(|tray| tray.connection = next).is_none() {
                 break;
             }
             previous = connection;
