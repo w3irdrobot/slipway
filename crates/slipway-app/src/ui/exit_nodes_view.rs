@@ -233,6 +233,21 @@ impl ExitNodesView {
         }
     }
 
+    /// Changes the config and notifies its observers, such as this view's
+    /// group selection and the tray setup. `Entity::update` does not notify on
+    /// its own.
+    fn edit_config<R>(
+        &self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut ConfigStore) -> R,
+    ) -> R {
+        self.config.update(cx, |store, cx| {
+            let result = edit(store);
+            cx.notify();
+            result
+        })
+    }
+
     fn sync_selected_group(&mut self, store: &ConfigStore) {
         let groups = &store.config().exit_node_groups;
         let still_present = self.selected_group.as_deref().is_some_and(|selected| {
@@ -287,7 +302,7 @@ impl ExitNodesView {
         let saved_name = group.name.clone();
         let original_name = draft.original_name.clone();
 
-        let result = self.config.update(cx, |store, _| {
+        let result = self.edit_config(cx, |store| {
             store.save_group(original_name.as_deref(), group)
         });
 
@@ -315,9 +330,22 @@ impl ExitNodesView {
         let Some(group_name) = self.selected_group.clone() else {
             return;
         };
-        let _ = self
-            .config
-            .update(cx, |store, _| store.toggle_pin(&group_name, pin));
+        let _ = self.edit_config(cx, |store| store.toggle_pin(&group_name, pin));
+    }
+
+    fn delete_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        let _ = self.edit_config(cx, |store| store.delete_group(name));
+        cx.notify();
+    }
+
+    fn remove_pin(&mut self, group_name: &str, node_id: &NodeId, cx: &mut Context<Self>) {
+        let _ = self.edit_config(cx, |store| store.remove_pin(group_name, node_id));
+        cx.notify();
+    }
+
+    fn reload_config(&mut self, cx: &mut Context<Self>) {
+        self.edit_config(cx, ConfigStore::reload);
+        cx.notify();
     }
 
     fn active_pin_target<'a>(
@@ -467,10 +495,7 @@ impl ExitNodesView {
             .outline()
             .small()
             .label("Reload config")
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.config.update(cx, |store, _| store.reload());
-                cx.notify();
-            }));
+            .on_click(cx.listener(|view, _, _, cx| view.reload_config(cx)));
 
         v_flex()
             .gap_2()
@@ -644,10 +669,7 @@ impl ExitNodesView {
                             .label("Delete")
                             .disabled(!can_save)
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                let _ = view
-                                    .config
-                                    .update(cx, |store, _| store.delete_group(&delete_name));
-                                cx.notify();
+                                view.delete_group(&delete_name, cx);
                             })),
                     ),
             );
@@ -784,10 +806,7 @@ impl ExitNodesView {
                             .label("Remove")
                             .disabled(!can_save)
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                let _ = view.config.update(cx, |store, _| {
-                                    store.remove_pin(&group_name, &missing_id)
-                                });
-                                cx.notify();
+                                view.remove_pin(&group_name, &missing_id, cx);
                             })),
                     ),
             );
@@ -1728,5 +1747,143 @@ mod tests {
         assert_eq!(draft.pinned.len(), 1);
         draft.toggle_pin(pin);
         assert!(draft.pinned.is_empty());
+    }
+
+    mod config_observers {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use gpui::{TestAppContext, VisualTestContext};
+
+        use super::super::*;
+        use super::own_exit;
+        use crate::state::TailnetState;
+
+        struct Fixture<'a> {
+            view: Entity<ExitNodesView>,
+            config: Entity<ConfigStore>,
+            notifications: Rc<Cell<usize>>,
+            cx: &'a mut VisualTestContext,
+            _dir: tempfile::TempDir,
+        }
+
+        impl Fixture<'_> {
+            /// Applies `change` to the view and returns how many times config
+            /// observers fired because of it.
+            fn notifications_from(
+                &mut self,
+                change: impl FnOnce(&mut ExitNodesView, &mut Context<ExitNodesView>),
+            ) -> usize {
+                let before = self.notifications.get();
+                self.view.update(self.cx, change);
+                self.cx.run_until_parked();
+                self.notifications.get() - before
+            }
+
+            fn selected_group(&mut self) -> Option<String> {
+                self.view
+                    .read_with(self.cx, |view, _| view.selected_group.clone())
+            }
+        }
+
+        fn group(name: &str, pinned: &[&str]) -> ExitNodeGroup {
+            ExitNodeGroup {
+                name: name.into(),
+                pinned: pinned
+                    .iter()
+                    .map(|id| PinnedNode::new(NodeId::new(*id), *id))
+                    .collect(),
+                rules: Vec::new(),
+            }
+        }
+
+        fn fixture<'a>(cx: &'a mut TestAppContext, groups: &[ExitNodeGroup]) -> Fixture<'a> {
+            cx.update(gpui_kit::init);
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = ConfigStore::load_from(dir.path().join("config.toml"));
+            for group in groups {
+                store.save_group(None, group.clone()).unwrap();
+            }
+            let config = cx.new(|_| store);
+            let tailnet = Tailnet {
+                state: cx.new(|_| TailnetState::default()),
+                actions: async_channel::unbounded().0,
+            };
+
+            let notifications = Rc::new(Cell::new(0));
+            let counter = notifications.clone();
+            cx.update(|cx| {
+                cx.observe(&config, move |_, _| counter.set(counter.get() + 1))
+                    .detach();
+            });
+
+            let view_config = config.clone();
+            let (view, cx) = cx
+                .add_window_view(|window, cx| ExitNodesView::new(tailnet, view_config, window, cx));
+            Fixture {
+                view,
+                config,
+                notifications,
+                cx,
+                _dir: dir,
+            }
+        }
+
+        #[gpui::test]
+        fn pinning_and_unpinning_notify_config_observers(cx: &mut TestAppContext) {
+            let mut fixture = fixture(cx, &[group("Home", &[])]);
+            let exit = own_exit("exit", "exit", true, false);
+
+            let pin = fixture.notifications_from(|view, cx| view.toggle_pin_for_peer(&exit, cx));
+            assert_eq!(pin, 1);
+            let unpin = fixture.notifications_from(|view, cx| view.toggle_pin_for_peer(&exit, cx));
+            assert_eq!(unpin, 1);
+        }
+
+        #[gpui::test]
+        fn saving_a_group_notifies_config_observers(cx: &mut TestAppContext) {
+            let mut fixture = fixture(cx, &[]);
+            fixture.view.update(fixture.cx, |view, _| {
+                view.editor = Some(GroupDraft::new_empty());
+            });
+            fixture.view.update_in(fixture.cx, |view, window, cx| {
+                view.reset_editor_inputs("Travel", window, cx);
+            });
+
+            let saved = fixture.notifications_from(|view, cx| view.save_editor(cx));
+            assert_eq!(saved, 1);
+            assert_eq!(fixture.selected_group().as_deref(), Some("Travel"));
+        }
+
+        #[gpui::test]
+        fn removing_a_missing_pin_notifies_config_observers(cx: &mut TestAppContext) {
+            let mut fixture = fixture(cx, &[group("Home", &["gone"])]);
+
+            let removed = fixture
+                .notifications_from(|view, cx| view.remove_pin("Home", &NodeId::new("gone"), cx));
+            assert_eq!(removed, 1);
+        }
+
+        #[gpui::test]
+        fn reloading_the_config_notifies_config_observers(cx: &mut TestAppContext) {
+            let mut fixture = fixture(cx, &[]);
+
+            let reloaded = fixture.notifications_from(|view, cx| view.reload_config(cx));
+            assert_eq!(reloaded, 1);
+        }
+
+        #[gpui::test]
+        fn deleting_the_selected_group_selects_another(cx: &mut TestAppContext) {
+            let mut fixture = fixture(cx, &[group("Home", &[]), group("Travel", &[])]);
+            assert_eq!(fixture.selected_group().as_deref(), Some("Home"));
+
+            let deleted = fixture.notifications_from(|view, cx| view.delete_group("Home", cx));
+            assert_eq!(deleted, 1);
+            assert_eq!(fixture.selected_group().as_deref(), Some("Travel"));
+            let remaining = fixture
+                .config
+                .read_with(fixture.cx, |store, _| store.config().exit_node_groups.len());
+            assert_eq!(remaining, 1);
+        }
     }
 }

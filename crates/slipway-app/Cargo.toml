@@ -23,6 +23,7 @@ tokio = { workspace = true, features = ["macros", "process", "sync"] }
 url.workspace = true
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["server"] }
 hyper-util.workspace = true

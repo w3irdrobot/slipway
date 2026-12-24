@@ -30,6 +30,9 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_URL_MISSING: &str = "Tailscale did not send a sign-in link. Try signing in again.";
 const WATCH_UPDATE_MISSED: &str = "Missed a Tailscale update. Refreshing status.";
 const NO_SUGGESTED_EXIT_NODE: &str = "Tailscale could not suggest an exit node right now.";
+const EXIT_NODE_SWITCH_FAILED: &str = "Tailscale could not switch exit nodes. Try again.";
+const LAN_ACCESS_RESTORE_FAILED: &str =
+    "Switched exit nodes, but could not restore Allow LAN Access.";
 
 pub fn start(
     actions: Receiver<Action>,
@@ -98,6 +101,9 @@ struct Controller<C, B> {
     settings: SlipwayConfig,
     settings_valid: bool,
     scheduler: Scheduler,
+    /// The schedule error last put in rotation status, so a valid schedule
+    /// can clear it.
+    schedule_error: Option<String>,
     state_path: Option<std::path::PathBuf>,
     client: C,
     user: LocalUser,
@@ -120,6 +126,7 @@ where
             settings: SlipwayConfig::default(),
             settings_valid: true,
             scheduler: Scheduler::default(),
+            schedule_error: None,
             state_path: None,
             client,
             user,
@@ -302,6 +309,7 @@ where
             Action::Settings(settings) => {
                 let changed = self.settings.rotation != settings.rotation;
                 self.settings = *settings;
+                self.state.rotation_enabled = self.settings.rotation.enabled;
                 self.settings_valid = true;
                 if changed {
                     self.restart_interval();
@@ -324,7 +332,9 @@ where
             Action::SignIn => self.start_login().await,
             Action::SetExitNode(node_id) => {
                 let desired_lan = self.desired_allow_lan_access();
-                self.select_exit_node_preserving_lan(&node_id, desired_lan)
+                // A failure is already reflected in `self.state`.
+                let _ = self
+                    .select_exit_node_preserving_lan(&node_id, desired_lan)
                     .await;
             }
             Action::ClearExitNode => {
@@ -341,7 +351,8 @@ where
                         self.state.problem = Some(NO_SUGGESTED_EXIT_NODE);
                     }
                     Ok(suggestion) => {
-                        self.select_exit_node_preserving_lan(&suggestion.id, desired_lan)
+                        let _ = self
+                            .select_exit_node_preserving_lan(&suggestion.id, desired_lan)
                             .await;
                     }
                     Err(error) => self.handle_write_error(error, NO_SUGGESTED_EXIT_NODE),
@@ -363,34 +374,36 @@ where
         }
     }
 
+    /// Returns the user-facing reason when either write fails, including an
+    /// operator refusal that leaves `problem` unset.
     async fn select_exit_node_preserving_lan(
         &mut self,
         node_id: &NodeId,
         desired_lan: Option<bool>,
-    ) {
+    ) -> Result<(), &'static str> {
         let result = request(self.client.set_exit_node(node_id)).await;
         let prefs = match result {
             Ok(prefs) => prefs,
             Err(error) => {
-                self.handle_write_error(error, "Tailscale could not switch exit nodes. Try again.");
-                return;
+                self.handle_write_error(error, EXIT_NODE_SWITCH_FAILED);
+                return Err(EXIT_NODE_SWITCH_FAILED);
             }
         };
+        let mut outcome = Ok(());
         if let Some(desired) = desired_lan.filter(|&desired| prefs.allow_lan_access != desired) {
             match request(self.client.set_allow_lan_access(desired)).await {
                 Ok(updated) => self.apply_prefs(updated),
                 Err(error) => {
                     self.apply_prefs(prefs);
-                    self.handle_write_error(
-                        error,
-                        "Switched exit nodes, but could not restore Allow LAN Access.",
-                    );
+                    self.handle_write_error(error, LAN_ACCESS_RESTORE_FAILED);
+                    outcome = Err(LAN_ACCESS_RESTORE_FAILED);
                 }
             }
         } else {
             self.apply_prefs(prefs);
         }
         self.refresh().await;
+        outcome
     }
 
     async fn apply_prefs_write(&mut self, result: Result<PrefsSnapshot, Option<TailscaleError>>) {
@@ -453,6 +466,7 @@ where
         self.state = TailnetState {
             daemon: Daemon::Unavailable,
             rotation: self.state.rotation.clone(),
+            rotation_enabled: self.state.rotation_enabled,
             next_rotation: self.state.next_rotation,
             confirmed_lan_preference: self.state.confirmed_lan_preference,
             ..TailnetState::default()

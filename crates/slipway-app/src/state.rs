@@ -52,6 +52,9 @@ pub enum Daemon {
 #[derive(Clone, Default, PartialEq)]
 pub struct TailnetState {
     pub rotation: slipway_core::state_store::RotationState,
+    /// Mirrors `rotation.enabled` in config.toml. The saved `paused` flag
+    /// outlives disabling rotation, so it only means something while enabled.
+    pub rotation_enabled: bool,
     pub next_rotation: Option<Timestamp>,
     pub confirmed_lan_preference: Option<bool>,
     pub daemon: Daemon,
@@ -137,6 +140,10 @@ impl TailnetState {
             BackendState::NeedsLogin | BackendState::NoState => *action == Action::SignIn,
             _ => false,
         }
+    }
+
+    pub fn rotation_paused(&self) -> bool {
+        self.rotation_enabled && self.rotation.paused
     }
 
     pub fn allows_exit_node_switch(&self) -> bool {

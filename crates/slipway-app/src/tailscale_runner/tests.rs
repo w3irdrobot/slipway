@@ -643,3 +643,55 @@ async fn restart_runs_one_overdue_switch_after_settling() {
     assert_eq!(controller.client.writes.lock().unwrap().len(), 1);
     assert!(state_store::load(&path).unwrap().last_rotated_at.unwrap() > Timestamp::UNIX_EPOCH);
 }
+
+#[tokio::test]
+async fn a_valid_schedule_clears_the_warning_from_an_invalid_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Running);
+    let mut settings = controller.settings.clone();
+    settings.rotation.interval = Some("soon".into());
+    controller
+        .on_action(Action::Settings(Box::new(settings.clone())))
+        .await;
+    assert!(controller.state.rotation.last_failed);
+
+    settings.rotation.interval = Some("5m".into());
+    controller
+        .on_action(Action::Settings(Box::new(settings)))
+        .await;
+    assert!(!controller.state.rotation.last_failed);
+    assert_eq!(controller.state.rotation.last_status, None);
+    assert!(controller.state.next_rotation.is_some());
+}
+
+#[tokio::test]
+async fn rotation_status_names_the_device_instead_of_its_node_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Running);
+    let exit = crate::state::tests::owned_exit_node();
+    controller.client.snapshot.lock().unwrap().peers = vec![exit.clone()];
+
+    let message = controller.rotate(&Notifications::default()).await.unwrap();
+    assert_eq!(message, format!("Switched to {}", exit.hostname));
+}
+
+#[tokio::test]
+async fn a_refused_switch_to_the_current_exit_node_is_not_reported_as_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut controller = rotation_controller(&dir, BackendState::Running);
+    // Without $USER or $LOGNAME, Slipway can't tell it lacks operator access
+    // until tailscaled refuses the write.
+    controller.user = user(None);
+    controller.client.deny_writes = true;
+    let exit = crate::state::tests::owned_exit_node();
+    controller.client.prefs.lock().unwrap().exit_node_id = Some(exit.id.clone());
+    controller.client.snapshot.lock().unwrap().peers = vec![exit];
+
+    let sink = Notifications::default();
+    let warning = controller.rotate(&sink).await.unwrap_err();
+    assert_eq!(warning, EXIT_NODE_SWITCH_FAILED);
+    assert!(controller.state.operator_required);
+    assert!(controller.state.rotation.last_failed);
+    assert!(controller.state.rotation.last_rotated_at.is_none());
+    assert_eq!(*sink.0.borrow(), [warning]);
+}

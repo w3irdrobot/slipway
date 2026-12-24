@@ -7,6 +7,7 @@ use super::{
     Url, open_browser, state_store,
 };
 use crate::notifier::{self, Notifier};
+use crate::state::device_name;
 use slipway_core::config::RotationStrategy;
 use slipway_core::rotation::{self, RotationOutcome};
 use slipway_core::tailscale::BackendState;
@@ -41,6 +42,7 @@ where
         path: slipway_core::Result<PathBuf>,
     ) {
         self.settings = settings;
+        self.state.rotation_enabled = self.settings.rotation.enabled;
         let loaded = path.and_then(|path| state_store::load(&path).map(|state| (state, path)));
         match loaded {
             Ok((state, path)) => {
@@ -87,15 +89,33 @@ where
     }
 
     fn reset_schedule(&mut self) {
-        if let Err(error) = self.scheduler.reset(
+        let result = self.scheduler.reset(
             &self.settings.rotation,
             &self.state.rotation,
             Timestamp::now(),
-        ) {
-            self.state.rotation.last_failed = true;
-            self.state.rotation.last_status = Some(error);
+        );
+        match result {
+            Ok(()) => self.clear_schedule_error(),
+            Err(error) => {
+                self.state.rotation.last_failed = true;
+                self.state.rotation.last_status = Some(error.clone());
+                self.schedule_error = Some(error);
+            }
         }
         self.state.next_rotation = self.scheduler.next();
+    }
+
+    /// Drops the warning a bad schedule left behind, unless something newer,
+    /// such as a failed state save, has replaced it.
+    fn clear_schedule_error(&mut self) {
+        let Some(error) = self.schedule_error.take() else {
+            return;
+        };
+        let still_shown = self.state.rotation.last_status.as_ref() == Some(&error);
+        if still_shown {
+            self.state.rotation.last_failed = false;
+            self.state.rotation.last_status = None;
+        }
     }
 
     fn save_rotation(&self) -> Result<(), String> {
@@ -175,13 +195,20 @@ where
             }
             RotationOutcome::Selected { id, next_index } => (id, next_index),
         };
+        let name = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.id == id)
+            .map_or(id.as_str(), device_name)
+            .to_owned();
         if !self.state.allows_exit_node_switch() {
             return Err("Check Tailscale operator access and connection status.".into());
         }
         let desired = self.desired_allow_lan_access();
-        self.select_exit_node_preserving_lan(&id, desired).await;
-        if let Some(error) = self.state.problem {
-            return Err(error.into());
+        let switched = self.select_exit_node_preserving_lan(&id, desired).await;
+        if let Err(reason) = switched {
+            // Prefer the more specific problem, such as a timeout, when there is one.
+            return Err(self.state.problem.unwrap_or(reason).into());
         }
         if self.state.exit_node_id.as_ref() != Some(&id) {
             return Err("Tailscale did not confirm the exit node switch.".into());
@@ -191,6 +218,6 @@ where
         if self.settings.rotation.strategy == RotationStrategy::RoundRobin {
             self.state.rotation.round_robin_index = next_index;
         }
-        Ok(format!("Switched to {id}"))
+        Ok(format!("Switched to {name}"))
     }
 }

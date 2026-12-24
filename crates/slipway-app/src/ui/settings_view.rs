@@ -1,7 +1,7 @@
 //! Rotation controls share the same config and controller as the tray.
 
 use super::Tailnet;
-use crate::state::local_time;
+use crate::state::{TailnetState, local_time};
 use crate::{autostart, config_store::ConfigStore, state::Action};
 use gpui_kit::component::{
     Disableable as _, Sizable as _,
@@ -36,6 +36,19 @@ fn with_schedule(mut rotation: RotationConfig, value: &str) -> RotationConfig {
         rotation.cron = rotation.interval.take();
     }
     rotation
+}
+
+/// A pause saved before rotation was disabled stays in state.toml, so it only
+/// shows while rotation is enabled.
+fn schedule_status(rotation: &RotationConfig, state: &TailnetState) -> String {
+    if rotation.enabled && state.rotation.paused {
+        return "Rotation paused".to_owned();
+    }
+    let next = state
+        .next_rotation
+        .map(local_time)
+        .unwrap_or_else(|| "Off".into());
+    format!("Next rotation: {next}")
 }
 
 impl SettingsView {
@@ -141,10 +154,6 @@ impl Render for SettingsView {
                     })),
             );
         }
-        let next = state
-            .next_rotation
-            .map(local_time)
-            .unwrap_or_else(|| "Off".into());
         let mut content = v_flex()
             .p_4()
             .gap_3()
@@ -190,11 +199,7 @@ impl Render for SettingsView {
                             }),
                     ),
             )
-            .child(if paused {
-                "Rotation paused".to_owned()
-            } else {
-                format!("Next rotation: {next}")
-            })
+            .child(schedule_status(rotation, state))
             .children(
                 rotation
                     .group
@@ -308,5 +313,19 @@ mod tests {
         );
         let cron = with_schedule(interval, "*/15 * * * *");
         assert!(matches!(Schedule::parse(&cron), Ok(Schedule::Cron(_))));
+    }
+
+    #[test]
+    fn a_pause_left_over_from_before_disabling_rotation_shows_off() {
+        let mut state = TailnetState::default();
+        state.rotation.paused = true;
+        let mut rotation = RotationConfig {
+            enabled: true,
+            ..RotationConfig::default()
+        };
+        assert_eq!(schedule_status(&rotation, &state), "Rotation paused");
+
+        rotation.enabled = false;
+        assert_eq!(schedule_status(&rotation, &state), "Next rotation: Off");
     }
 }

@@ -290,7 +290,7 @@ impl From<&TailnetState> for TrayConnection {
             && let Some(message) = &state.rotation.last_status
         {
             lines.push(message.clone());
-        } else if state.rotation.paused {
+        } else if state.rotation_paused() {
             lines.push("Rotation paused".into());
         } else if let Some(next) = state.next_rotation {
             lines.push(format!("Next rotation: {}", local_time(next)));
@@ -481,6 +481,24 @@ mod tests {
             connection.status,
             "Running\nExit node: exit\nNo online candidates"
         );
+    }
+
+    #[test]
+    fn a_pause_left_over_from_before_disabling_rotation_is_not_shown() {
+        let mut state = TailnetState {
+            daemon: Daemon::Ready(crate::state::tests::snapshot(BackendState::Running).into()),
+            rotation_enabled: true,
+            ..Default::default()
+        };
+        state.rotation.paused = true;
+        assert!(
+            TrayConnection::from(&state)
+                .status
+                .contains("Rotation paused")
+        );
+
+        state.rotation_enabled = false;
+        assert_eq!(TrayConnection::from(&state).status, "Running");
     }
 
     #[test]
