@@ -190,12 +190,14 @@ impl ksni::Tray for KsniTray {
         let command = TrayCommand::ToggleConnect(self.connection.action.clone());
         let mut connection = standard_item(self.connection.action.label(), command);
         connection.enabled = self.connection.enabled;
-        vec![
-            MenuItem::Standard(connection),
-            menu_item("Rotate Now", TrayCommand::RotateNow),
-            menu_item("Open Slipway", TrayCommand::OpenWindow),
-            menu_item("Quit", TrayCommand::Quit),
-        ]
+        let mut items = vec![menu_item("Open Slipway", TrayCommand::OpenWindow)];
+        if self.connection.show_rotate {
+            items.push(menu_item("Rotate Now", TrayCommand::RotateNow));
+        }
+        items.push(MenuItem::Standard(connection));
+        items.push(MenuItem::Separator);
+        items.push(menu_item("Quit", TrayCommand::Quit));
+        items
     }
 }
 
@@ -270,6 +272,9 @@ struct TrayConnection {
     action: Action,
     enabled: bool,
     status: String,
+    /// Rotate Now is offered only while connected and able to act, so the
+    /// can't-act states read like the disconnected menu.
+    show_rotate: bool,
 }
 
 impl From<&TailnetState> for TrayConnection {
@@ -314,11 +319,13 @@ impl From<&TailnetState> for TrayConnection {
         } else {
             TrayVisualState::Disconnected
         };
+        let show_rotate = running.is_some() && enabled;
         Self {
             state: connection_state,
             action,
             enabled,
             status: lines.join("\n"),
+            show_rotate,
         }
     }
 }
@@ -354,50 +361,138 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn menu_lists_exactly_the_four_planned_entries() {
-        let (commands, _rx) = unbounded();
-        let tray = KsniTray::new(&TailnetState::default(), commands);
+    fn connected_state() -> TailnetState {
+        TailnetState {
+            daemon: Daemon::Ready(crate::state::tests::snapshot(BackendState::Running).into()),
+            want_running: Some(true),
+            ..TailnetState::default()
+        }
+    }
 
-        let labels: Vec<String> = ksni::Tray::menu(&tray)
+    fn disconnected_state() -> TailnetState {
+        TailnetState {
+            daemon: Daemon::Ready(crate::state::tests::snapshot(BackendState::Stopped).into()),
+            want_running: Some(false),
+            ..TailnetState::default()
+        }
+    }
+
+    fn unavailable_state() -> TailnetState {
+        TailnetState {
+            daemon: Daemon::Unavailable,
+            ..TailnetState::default()
+        }
+    }
+
+    fn menu_labels(tray: &KsniTray) -> Vec<String> {
+        ksni::Tray::menu(tray)
             .into_iter()
             .map(|item| match item {
                 MenuItem::Standard(item) => item.label,
-                MenuItem::Separator => panic!("separator in the menu"),
-                MenuItem::Checkmark(_) => panic!("checkmark in the menu"),
-                MenuItem::SubMenu(_) => panic!("submenu in the menu"),
-                MenuItem::RadioGroup(_) => panic!("radio group in the menu"),
+                MenuItem::Separator => "-".to_string(),
+                MenuItem::Checkmark(_) | MenuItem::SubMenu(_) | MenuItem::RadioGroup(_) => {
+                    panic!("unexpected menu entry")
+                }
             })
-            .collect();
-
-        assert_eq!(labels, ["Connect", "Rotate Now", "Open Slipway", "Quit"]);
+            .collect()
     }
 
-    #[test]
-    fn activating_each_menu_entry_sends_its_command() {
-        let (commands, received) = unbounded();
-        let mut tray = KsniTray::new(&TailnetState::default(), commands);
+    fn standard_items(tray: &KsniTray) -> Vec<StandardItem<KsniTray>> {
+        ksni::Tray::menu(tray)
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Standard(item) => Some(item),
+                MenuItem::Separator => None,
+                _ => panic!("unexpected menu entry"),
+            })
+            .collect()
+    }
 
-        for item in ksni::Tray::menu(&tray) {
-            let MenuItem::Standard(item) = item else {
-                panic!("unexpected non-standard menu entry");
-            };
-            (item.activate)(&mut tray);
+    fn activate_all(
+        tray: &mut KsniTray,
+        received: &async_channel::Receiver<TrayCommand>,
+    ) -> Vec<TrayCommand> {
+        for item in ksni::Tray::menu(tray) {
+            if let MenuItem::Standard(item) = item {
+                (item.activate)(tray);
+            }
         }
-
         let mut dispatched = Vec::new();
         while let Ok(command) = received.try_recv() {
             dispatched.push(command);
         }
+        dispatched
+    }
+
+    #[test]
+    fn menu_connected_offers_rotate_now() {
+        let (commands, _rx) = unbounded();
+        let tray = KsniTray::new(&connected_state(), commands);
+
         assert_eq!(
-            dispatched,
-            [
-                TrayCommand::ToggleConnect(Action::Connect),
-                TrayCommand::RotateNow,
-                TrayCommand::OpenWindow,
-                TrayCommand::Quit
-            ]
+            menu_labels(&tray),
+            ["Open Slipway", "Rotate Now", "Disconnect", "-", "Quit"]
         );
+        assert!(standard_items(&tray).iter().all(|item| item.enabled));
+    }
+
+    #[test]
+    fn menu_disconnected_hides_rotate_now() {
+        let (commands, _rx) = unbounded();
+        let tray = KsniTray::new(&disconnected_state(), commands);
+
+        assert_eq!(menu_labels(&tray), ["Open Slipway", "Connect", "-", "Quit"]);
+        assert!(standard_items(&tray).iter().all(|item| item.enabled));
+    }
+
+    #[test]
+    fn menu_unavailable_disables_connect_and_hides_rotate_now() {
+        let (commands, _rx) = unbounded();
+        let tray = KsniTray::new(&unavailable_state(), commands);
+
+        assert_eq!(menu_labels(&tray), ["Open Slipway", "Connect", "-", "Quit"]);
+        let connect = standard_items(&tray)
+            .into_iter()
+            .find(|item| item.label == "Connect")
+            .expect("connect item");
+        assert!(!connect.enabled);
+    }
+
+    #[test]
+    fn activating_each_menu_entry_sends_its_command() {
+        let cases = [
+            (
+                connected_state(),
+                vec![
+                    TrayCommand::OpenWindow,
+                    TrayCommand::RotateNow,
+                    TrayCommand::ToggleConnect(Action::Disconnect),
+                    TrayCommand::Quit,
+                ],
+            ),
+            (
+                disconnected_state(),
+                vec![
+                    TrayCommand::OpenWindow,
+                    TrayCommand::ToggleConnect(Action::Connect),
+                    TrayCommand::Quit,
+                ],
+            ),
+            (
+                unavailable_state(),
+                vec![
+                    TrayCommand::OpenWindow,
+                    TrayCommand::ToggleConnect(Action::Connect),
+                    TrayCommand::Quit,
+                ],
+            ),
+        ];
+
+        for (state, expected) in cases {
+            let (commands, received) = unbounded();
+            let mut tray = KsniTray::new(&state, commands);
+            assert_eq!(activate_all(&mut tray, &received), expected);
+        }
     }
 
     #[test]
@@ -531,11 +626,16 @@ mod tests {
         };
         tray.connection = TrayConnection::from(&state);
 
-        let MenuItem::Standard(connection) = &ksni::Tray::menu(&tray)[0] else {
-            panic!("expected connection menu item");
-        };
-        assert_eq!(connection.label, "Disconnect");
+        let connection = ksni::Tray::menu(&tray)
+            .into_iter()
+            .find_map(|item| match item {
+                MenuItem::Standard(item) if item.label == "Disconnect" => Some(item),
+                _ => None,
+            })
+            .expect("expected connection menu item");
         assert!(!connection.enabled);
+        // Can't act, so the menu reads like the disconnected one: no Rotate Now.
+        assert!(!menu_labels(&tray).iter().any(|label| label == "Rotate Now"));
         assert_eq!(tray.connection.state, TrayVisualState::Warning);
         assert!(
             ksni::Tray::tool_tip(&tray)
