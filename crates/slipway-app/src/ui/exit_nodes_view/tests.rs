@@ -1,4 +1,57 @@
-use super::model::tests::own_exit;
+use slipway_core::tailscale::{ExitNodeKind, GeoLocation, NodeId, PeerInfo};
+
+pub(super) fn own_exit(id: &str, name: &str, online: bool, sharee: bool) -> PeerInfo {
+    PeerInfo {
+        id: NodeId::new(id),
+        hostname: name.into(),
+        dns_name: format!("{name}.example.ts.net"),
+        os: "linux".into(),
+        tailscale_ips: Vec::new(),
+        tags: vec!["tag:exit".into()],
+        online,
+        last_seen: None,
+        is_exit_node_option: true,
+        is_active_exit_node: false,
+        is_subnet_router: false,
+        is_sharee_node: sharee,
+        exit_node_kind: ExitNodeKind::Owned,
+        location: None,
+    }
+}
+
+pub(super) fn mullvad_exit(
+    id: &str,
+    name: &str,
+    country: &str,
+    country_code: &str,
+    city: &str,
+    priority: i32,
+    online: bool,
+) -> PeerInfo {
+    PeerInfo {
+        id: NodeId::new(id),
+        hostname: name.into(),
+        dns_name: format!("{name}.mullvad.ts.net"),
+        os: "linux".into(),
+        tailscale_ips: Vec::new(),
+        tags: vec!["tag:mullvad-exit-node".into()],
+        online,
+        last_seen: None,
+        is_exit_node_option: true,
+        is_active_exit_node: false,
+        is_subnet_router: false,
+        is_sharee_node: false,
+        exit_node_kind: ExitNodeKind::Mullvad,
+        location: Some(GeoLocation {
+            country: country.into(),
+            country_code: country_code.into(),
+            city: city.into(),
+            city_code: String::new(),
+            priority,
+        }),
+    }
+}
+
 mod layout {
     use gpui::{Entity, TestAppContext, VisualTestContext, px};
     use gpui_kit::base::ScrollbarHandle as _;
@@ -42,15 +95,7 @@ mod layout {
         snapshot.peers = (0..520)
             .map(|i| {
                 let name = format!("ch-zrh-{i:03}");
-                super::super::model::tests::mullvad_exit(
-                    &name,
-                    &name,
-                    "Switzerland",
-                    "CH",
-                    "Zurich",
-                    0,
-                    true,
-                )
+                super::mullvad_exit(&name, &name, "Switzerland", "CH", "Zurich", 0, true)
             })
             .collect();
         view.update(cx, |view, cx| {

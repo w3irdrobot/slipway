@@ -28,7 +28,8 @@ pub(super) enum BrowserRow {
         count: usize,
     },
     Node {
-        peer: Box<PeerInfo>,
+        /// Index into the snapshot retained by the virtual list.
+        peer_index: usize,
     },
 }
 
@@ -134,32 +135,53 @@ pub(super) fn locations(
     places.map(|set| set.into_iter().collect())
 }
 
-pub(super) fn build_browser_rows(
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ScopeCounts {
+    pub all: usize,
+    pub own: usize,
+    pub mullvad: usize,
+}
+
+pub(super) struct Browser {
+    pub counts: ScopeCounts,
+    pub rows: Vec<BrowserRow>,
+}
+
+pub(super) fn build_browser(
     peers: &[PeerInfo],
     scope: BrowserScope,
     query: &str,
     country_filter: &str,
     city_filter: &str,
-) -> Vec<BrowserRow> {
+) -> Browser {
     let query = query.trim().to_ascii_lowercase();
     let country_filter = country_filter.trim().to_ascii_lowercase();
     let city_filter = city_filter.trim().to_ascii_lowercase();
 
+    let mut counts = ScopeCounts::default();
     let mut shared = Vec::new();
-    let mut own: Vec<&PeerInfo> = Vec::new();
-    let mut mullvad: Vec<&PeerInfo> = Vec::new();
+    let mut own = Vec::new();
+    let mut mullvad = Vec::new();
 
-    for peer in peers {
+    // Scope totals include all exit nodes, even when the search hides them.
+    for (index, peer) in peers.iter().enumerate() {
         if !peer.is_exit_node_option {
             continue;
         }
-        if !matches_browser_filters(peer, &query, &country_filter, &city_filter) {
-            continue;
-        }
-        match peer.exit_node_kind {
-            ExitNodeKind::Owned if peer.is_sharee_node => shared.push(peer),
-            ExitNodeKind::Owned => own.push(peer),
-            ExitNodeKind::Mullvad => mullvad.push(peer),
+        counts.all += 1;
+        let section = match peer.exit_node_kind {
+            ExitNodeKind::Owned if peer.is_sharee_node => &mut shared,
+            ExitNodeKind::Owned => {
+                counts.own += 1;
+                &mut own
+            }
+            ExitNodeKind::Mullvad => {
+                counts.mullvad += 1;
+                &mut mullvad
+            }
+        };
+        if matches_browser_filters(peer, &query, &country_filter, &city_filter) {
+            section.push((index, peer));
         }
     }
 
@@ -174,7 +196,7 @@ pub(super) fn build_browser_rows(
         if !include || nodes.is_empty() {
             continue;
         }
-        nodes.sort_by(|a, b| {
+        nodes.sort_by(|(_, a), (_, b)| {
             b.online
                 .cmp(&a.online)
                 .then_with(|| device_name(a).cmp(device_name(b)))
@@ -184,10 +206,8 @@ pub(super) fn build_browser_rows(
             title: title.into(),
             count: nodes.len(),
         });
-        for peer in nodes {
-            rows.push(BrowserRow::Node {
-                peer: Box::new(peer.clone()),
-            });
+        for (peer_index, _) in nodes {
+            rows.push(BrowserRow::Node { peer_index });
         }
     }
 
@@ -199,14 +219,14 @@ pub(super) fn build_browser_rows(
             });
         }
         let mut countries = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
-        for peer in mullvad {
+        for (index, peer) in mullvad {
             let (country, city) = mullvad_location_key(peer);
             countries
                 .entry(country)
                 .or_default()
                 .entry(city)
                 .or_default()
-                .push(peer);
+                .push((index, peer));
         }
         for ((name, code), cities) in countries {
             rows.push(BrowserRow::Country {
@@ -215,7 +235,7 @@ pub(super) fn build_browser_rows(
                 count: cities.values().map(Vec::len).sum(),
             });
             for (city, mut bucket) in cities {
-                bucket.sort_by(|a, b| {
+                bucket.sort_by(|(_, a), (_, b)| {
                     let a_priority = a.location.as_ref().map_or(0, |loc| loc.priority);
                     let b_priority = b.location.as_ref().map_or(0, |loc| loc.priority);
                     b.online
@@ -231,15 +251,13 @@ pub(super) fn build_browser_rows(
                         count: bucket.len(),
                     });
                 }
-                for peer in bucket {
-                    rows.push(BrowserRow::Node {
-                        peer: Box::new(peer.clone()),
-                    });
+                for (peer_index, _) in bucket {
+                    rows.push(BrowserRow::Node { peer_index });
                 }
             }
         }
     }
-    rows
+    Browser { counts, rows }
 }
 
 fn matches_browser_filters(
@@ -357,71 +375,16 @@ fn parse_tags_input(raw: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use slipway_core::tailscale::GeoLocation;
+mod tests {
     use slipway_core::tailscale::NodeId;
 
+    use super::super::tests::{mullvad_exit, own_exit};
     use super::*;
-
-    pub(in crate::ui::exit_nodes_view) fn own_exit(
-        id: &str,
-        name: &str,
-        online: bool,
-        sharee: bool,
-    ) -> PeerInfo {
-        PeerInfo {
-            id: NodeId::new(id),
-            hostname: name.into(),
-            dns_name: format!("{name}.example.ts.net"),
-            os: "linux".into(),
-            tailscale_ips: Vec::new(),
-            tags: vec!["tag:exit".into()],
-            online,
-            last_seen: None,
-            is_exit_node_option: true,
-            is_active_exit_node: false,
-            is_subnet_router: false,
-            is_sharee_node: sharee,
-            exit_node_kind: ExitNodeKind::Owned,
-            location: None,
-        }
-    }
-
-    pub(in crate::ui::exit_nodes_view) fn mullvad_exit(
-        id: &str,
-        name: &str,
-        country: &str,
-        country_code: &str,
-        city: &str,
-        priority: i32,
-        online: bool,
-    ) -> PeerInfo {
-        PeerInfo {
-            id: NodeId::new(id),
-            hostname: name.into(),
-            dns_name: format!("{name}.mullvad.ts.net"),
-            os: "linux".into(),
-            tailscale_ips: Vec::new(),
-            tags: vec!["tag:mullvad-exit-node".into()],
-            online,
-            last_seen: None,
-            is_exit_node_option: true,
-            is_active_exit_node: false,
-            is_subnet_router: false,
-            is_sharee_node: false,
-            exit_node_kind: ExitNodeKind::Mullvad,
-            location: Some(GeoLocation {
-                country: country.into(),
-                country_code: country_code.into(),
-                city: city.into(),
-                city_code: String::new(),
-                priority,
-            }),
-        }
-    }
 
     #[test]
     fn browser_splits_own_and_mullvad_and_groups_mullvad_by_location() {
+        use BrowserRow::{City, Country, SectionHeader};
+
         let mut non_exit = own_exit("nLaptop", "laptop", true, false);
         non_exit.is_exit_node_option = false;
 
@@ -432,7 +395,7 @@ pub(super) mod tests {
             own_exit("nSharee", "friend-exit", true, true),
             mullvad_exit(
                 "nZrhLow",
-                "ch-zrh-wg-002",
+                "ch-zrh-wg-001",
                 "Switzerland",
                 "CH",
                 "Zurich",
@@ -441,7 +404,7 @@ pub(super) mod tests {
             ),
             mullvad_exit(
                 "nZrhHigh",
-                "ch-zrh-wg-001",
+                "ch-zrh-wg-002",
                 "Switzerland",
                 "CH",
                 "Zurich",
@@ -459,50 +422,95 @@ pub(super) mod tests {
             ),
         ];
 
-        let rows = build_browser_rows(&peers, BrowserScope::All, "", "", "");
+        let browser = build_browser(&peers, BrowserScope::All, "", "", "");
+        let node = |id: &str| BrowserRow::Node {
+            peer_index: peers
+                .iter()
+                .position(|peer| peer.id.as_str() == id)
+                .unwrap(),
+        };
 
-        assert!(matches!(
-            &rows[0],
-            BrowserRow::SectionHeader { title, count: 2 } if title == "Your exit nodes"
-        ));
-        assert!(matches!(&rows[1], BrowserRow::Node { peer } if peer.id == NodeId::new("nHomeOn")));
-        assert!(
-            matches!(&rows[2], BrowserRow::Node { peer } if peer.id == NodeId::new("nHomeOff"))
+        assert_eq!(
+            browser.rows,
+            [
+                SectionHeader {
+                    title: "Your exit nodes".into(),
+                    count: 2
+                },
+                node("nHomeOn"),
+                node("nHomeOff"),
+                SectionHeader {
+                    title: "Shared with you".into(),
+                    count: 1
+                },
+                node("nSharee"),
+                SectionHeader {
+                    title: "Mullvad".into(),
+                    count: 3
+                },
+                Country {
+                    name: "Switzerland".into(),
+                    code: "CH".into(),
+                    count: 2
+                },
+                City {
+                    name: "Zurich".into(),
+                    count: 2
+                },
+                node("nZrhHigh"),
+                node("nZrhLow"),
+                Country {
+                    name: "United States".into(),
+                    code: "US".into(),
+                    count: 1
+                },
+                City {
+                    name: "Chicago".into(),
+                    count: 1
+                },
+                node("nChi"),
+            ]
         );
-        assert!(
-            matches!(&rows[3], BrowserRow::SectionHeader { title, count: 1 } if title=="Shared with you")
-        );
-        assert!(matches!(&rows[4], BrowserRow::Node { peer } if peer.id == NodeId::new("nSharee")));
+    }
 
-        assert!(matches!(
-            &rows[5],
-            BrowserRow::SectionHeader { title, count: 3 } if title == "Mullvad"
-        ));
-        assert!(
-            matches!(&rows[6],BrowserRow::Country{name,code,count:2} if name=="Switzerland"&&code=="CH")
+    #[test]
+    fn scope_counts_include_hidden_nodes_and_count_shared_only_in_all() {
+        let mut laptop = own_exit("laptop", "laptop", true, false);
+        laptop.is_exit_node_option = false;
+        let peers = [
+            laptop,
+            own_exit("home", "home", true, false),
+            own_exit("shared", "friend", true, true),
+            mullvad_exit("zrh", "ch-zrh", "Switzerland", "CH", "Zurich", 50, true),
+        ];
+        let browser = build_browser(&peers, BrowserScope::Own, "missing", "", "");
+
+        assert!(browser.rows.is_empty());
+        assert_eq!(
+            browser.counts,
+            ScopeCounts {
+                all: 3,
+                own: 1,
+                mullvad: 1
+            }
         );
-        assert!(matches!(&rows[7],BrowserRow::City{name,count:2} if name=="Zurich"));
-        // Higher priority Mullvad server comes first within a city.
-        assert!(
-            matches!(&rows[8], BrowserRow::Node { peer } if peer.id == NodeId::new("nZrhHigh"))
-        );
-        assert!(matches!(&rows[9], BrowserRow::Node { peer } if peer.id == NodeId::new("nZrhLow")));
-        assert!(
-            matches!(&rows[10],BrowserRow::Country{name,code,count:1} if name=="United States"&&code=="US")
-        );
-        assert!(matches!(&rows[11],BrowserRow::City{name,count:1} if name=="Chicago"));
-        assert!(matches!(&rows[12], BrowserRow::Node { peer } if peer.id == NodeId::new("nChi")));
     }
 
     #[test]
     fn shared_nodes_only_appear_in_all_and_still_respect_search() {
         let peers = [own_exit("nShared", "friend", false, true)];
         for scope in [BrowserScope::Own, BrowserScope::Mullvad] {
-            assert!(build_browser_rows(&peers, scope, "", "", "").is_empty());
+            assert!(build_browser(&peers, scope, "", "", "").rows.is_empty());
         }
-        assert!(build_browser_rows(&peers, BrowserScope::All, "elsewhere", "", "").is_empty());
+        assert!(
+            build_browser(&peers, BrowserScope::All, "elsewhere", "", "")
+                .rows
+                .is_empty()
+        );
         assert_eq!(
-            build_browser_rows(&peers, BrowserScope::All, "friend", "", "").len(),
+            build_browser(&peers, BrowserScope::All, "friend", "", "")
+                .rows
+                .len(),
             2
         );
     }
@@ -540,24 +548,24 @@ pub(super) mod tests {
             ),
         ];
 
-        let own_only = build_browser_rows(&peers, BrowserScope::Own, "", "", "");
+        let own_only = build_browser(&peers, BrowserScope::Own, "", "", "").rows;
         assert_eq!(own_only.len(), 2);
 
-        let swiss_zurich = build_browser_rows(&peers, BrowserScope::Mullvad, "", "ch", "zur");
+        let swiss_zurich = build_browser(&peers, BrowserScope::Mullvad, "", "ch", "zur").rows;
         let node_ids: Vec<&str> = swiss_zurich
             .iter()
             .filter_map(|row| match row {
-                BrowserRow::Node { peer } => Some(peer.id.as_str()),
+                BrowserRow::Node { peer_index } => Some(peers[*peer_index].id.as_str()),
                 _ => None,
             })
             .collect();
         assert_eq!(node_ids, ["nZrh"]);
 
-        let by_query = build_browser_rows(&peers, BrowserScope::All, "geneva", "", "");
+        let by_query = build_browser(&peers, BrowserScope::All, "geneva", "", "").rows;
         let query_ids: Vec<&str> = by_query
             .iter()
             .filter_map(|row| match row {
-                BrowserRow::Node { peer } => Some(peer.id.as_str()),
+                BrowserRow::Node { peer_index } => Some(peers[*peer_index].id.as_str()),
                 _ => None,
             })
             .collect();

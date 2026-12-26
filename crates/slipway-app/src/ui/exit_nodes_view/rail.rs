@@ -1,6 +1,7 @@
 //! Saved groups and the wider, in-place group editor.
 use super::*;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use slipway_core::groups::ResolvedGroup;
 
 impl ExitNodesView {
     pub(super) fn render_groups_pane(
@@ -82,6 +83,7 @@ impl ExitNodesView {
         }
 
         let mut container = v_flex().gap_2();
+        let mut selected = None;
         for (index, group) in groups.iter().enumerate() {
             let is_selected = self
                 .selected_group
@@ -166,7 +168,7 @@ impl ExitNodesView {
                             .text_color(cx.theme().muted_foreground)
                             .child(summary),
                     )
-                    .when_some(resolved, |row, res| {
+                    .when_some(resolved.as_ref(), |row, res| {
                         let missing = res.missing_pinned.len();
                         row.child(
                             h_flex()
@@ -184,18 +186,14 @@ impl ExitNodesView {
                         )
                     }),
             );
+            if is_selected {
+                selected = Some((group, resolved));
+            }
         }
 
-        if let Some(selected_name) = self.selected_group.as_deref()
-            && let Some(group) = groups
-                .iter()
-                .find(|group| group.name.eq_ignore_ascii_case(selected_name))
-        {
-            container = container
-                .child(self.render_selected_group_detail(group, state, store, snapshot, cx));
-        }
-
-        container
+        container.when_some(selected, |pane, (group, resolved)| {
+            pane.child(self.render_selected_group_detail(group, state, store, resolved, cx))
+        })
     }
 
     fn render_selected_group_detail(
@@ -203,7 +201,7 @@ impl ExitNodesView {
         group: &ExitNodeGroup,
         state: &TailnetState,
         store: &ConfigStore,
-        snapshot: Option<&TailnetSnapshot>,
+        resolved: Option<ResolvedGroup>,
         cx: &Context<Self>,
     ) -> Div {
         let can_save = store.can_save();
@@ -226,7 +224,7 @@ impl ExitNodesView {
             detail = detail.child(rules_row);
         }
 
-        let Some(snapshot) = snapshot else {
+        let Some(resolved) = resolved else {
             return detail.child(
                 div()
                     .text_sm()
@@ -235,7 +233,6 @@ impl ExitNodesView {
             );
         };
 
-        let resolved = group.resolve(snapshot);
         if resolved.online.is_empty()
             && resolved.offline.is_empty()
             && resolved.missing_pinned.is_empty()

@@ -2,11 +2,12 @@
 mod model;
 mod rail;
 use model::{
-    BrowserRow, BrowserScope, GroupDraft, LocationChoice, build_browser_rows, node_subtitle,
+    BrowserRow, BrowserScope, GroupDraft, LocationChoice, ScopeCounts, build_browser, node_subtitle,
 };
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::StyledExt as _;
@@ -63,6 +64,7 @@ const SECTION_HEADER_HEIGHT: Pixels = px(32.);
 const LOCATION_HEADER_HEIGHT: Pixels = px(28.);
 
 struct BrowserRowContext {
+    snapshot: Arc<TailnetSnapshot>,
     compact: bool,
     active_id: Option<NodeId>,
     can_switch: bool,
@@ -335,27 +337,19 @@ impl ExitNodesView {
         cx.notify();
     }
 
-    fn active_pin_target<'a>(
-        &'a self,
-        store: &'a ConfigStore,
-    ) -> Option<(String, HashSet<NodeId>)> {
-        if let Some(draft) = self.editor.as_ref() {
-            let label = draft
-                .original_name
-                .clone()
-                .unwrap_or_else(|| "New group".into());
-            let ids = draft.pinned.iter().map(|pin| pin.node_id.clone()).collect();
-            return Some((label, ids));
-        }
-
-        let selected = self.selected_group.as_deref()?;
-        let group = store
-            .config()
-            .exit_node_groups
-            .iter()
-            .find(|group| group.name.eq_ignore_ascii_case(selected))?;
-        let ids = group.pinned.iter().map(|pin| pin.node_id.clone()).collect();
-        Some((group.name.clone(), ids))
+    fn pinned_ids(&self, store: &ConfigStore) -> Option<HashSet<NodeId>> {
+        let pins = if let Some(draft) = &self.editor {
+            &draft.pinned
+        } else {
+            let selected = self.selected_group.as_deref()?;
+            let group = store
+                .config()
+                .exit_node_groups
+                .iter()
+                .find(|group| group.name.eq_ignore_ascii_case(selected))?;
+            &group.pinned
+        };
+        Some(pins.iter().map(|pin| pin.node_id.clone()).collect())
     }
 
     fn render_quick_actions(&self, state: &TailnetState) -> Div {
@@ -454,47 +448,30 @@ impl ExitNodesView {
         style::operator_warning(copy_button, cx)
     }
 
-    fn render_browser_pane(
-        &self,
-        state: &TailnetState,
-        store: &ConfigStore,
-        snapshot: Option<&TailnetSnapshot>,
-        cx: &Context<Self>,
-    ) -> Div {
-        let pin_target = self.active_pin_target(store);
-        let compact = store.config().compact_lists;
-        let scopes = [BrowserScope::All, BrowserScope::Own, BrowserScope::Mullvad];
-        let mut counts = [0usize; 3];
-        if let Some(s) = snapshot {
-            for peer in s.peers.iter().filter(|p| p.is_exit_node_option) {
-                counts[0] += 1;
-                if peer.exit_node_kind == slipway_core::tailscale::ExitNodeKind::Mullvad {
-                    counts[2] += 1
-                } else if !peer.is_sharee_node {
-                    counts[1] += 1
-                }
-            }
-        }
-        let scope = TabBar::new("scope")
+    fn scope_tabs(&self, counts: ScopeCounts, cx: &Context<Self>) -> impl IntoElement {
+        let tabs = [
+            (BrowserScope::All, "All", counts.all),
+            (BrowserScope::Own, "Own", counts.own),
+            (BrowserScope::Mullvad, "Mullvad", counts.mullvad),
+        ];
+        let selected = tabs
+            .iter()
+            .position(|(scope, _, _)| *scope == self.scope)
+            .unwrap_or_default();
+        TabBar::new("scope")
             .segmented()
             .small()
-            .children(
-                ["All", "Own", "Mullvad"]
-                    .into_iter()
-                    .zip(counts)
-                    .map(|(label, count)| Tab::new().label(format!("{label} {count}"))),
-            )
-            .selected_index(
-                scopes
-                    .iter()
-                    .position(|item| *item == self.scope)
-                    .unwrap_or_default(),
-            )
+            .children(tabs.map(|(_, label, count)| Tab::new().label(format!("{label} {count}"))))
+            .selected_index(selected)
             .on_click(cx.listener(move |view, index: &usize, _, cx| {
-                view.scope = scopes[*index];
+                view.scope = tabs[*index].0;
                 cx.notify();
-            }));
-        let filters = v_flex()
+            }))
+    }
+
+    fn browser_filters(&self, counts: ScopeCounts, cx: &Context<Self>) -> Div {
+        let scope = self.scope_tabs(counts, cx);
+        v_flex()
             .gap(px(12.))
             .px(px(16.))
             .py(px(12.))
@@ -550,95 +527,96 @@ impl ExitNodesView {
                         .child(div().truncate().child(format!("Pinning to {label}")))
                         .child(style::info("pin-target", GROUPS_HELP, cx)),
                 )
-            });
-        let list_area = match snapshot {
-            None => v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(Label::new("Waiting for Tailscale status…"))
-                .into_any_element(),
-            Some(snapshot) => {
-                let query = self.search.read(cx).value();
-                let country = self
-                    .country_filter
-                    .read(cx)
-                    .selected_value()
-                    .map_or("", String::as_str);
-                let city = self
-                    .city_filter
-                    .read(cx)
-                    .selected_value()
-                    .map_or("", String::as_str);
-                let rows = Rc::new(build_browser_rows(
-                    &snapshot.peers,
-                    self.scope,
-                    &query,
-                    country,
-                    city,
-                ));
+            })
+    }
 
-                if rows.is_empty() {
-                    v_flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("No exit nodes match your filters."),
-                        )
-                        .into_any_element()
-                } else {
-                    let item_sizes = Rc::new(
-                        rows.iter()
-                            .map(|row| size(px(0.), row.height(compact)))
-                            .collect::<Vec<Size<Pixels>>>(),
-                    );
-                    let row_ctx = BrowserRowContext {
-                        compact,
-                        active_id: state.active_exit_node_id().cloned(),
-                        can_switch: state.allows_exit_node_switch(),
-                        can_pin: pin_target.is_some()
-                            && (self.editor.is_some() || store.can_save()),
-                        pinned_ids: pin_target.map(|(_, ids)| ids).unwrap_or_default(),
-                    };
+    fn render_browser_pane(
+        &self,
+        state: &TailnetState,
+        store: &ConfigStore,
+        cx: &Context<Self>,
+    ) -> Div {
+        let pane = style::card(cx).flex_1().min_w_0().min_h_0();
+        let empty = v_flex().flex_1().items_center().justify_center();
+        let Daemon::Ready(snapshot) = &state.daemon else {
+            return pane
+                .child(self.browser_filters(ScopeCounts::default(), cx))
+                .child(empty.child(Label::new("Waiting for Tailscale status…")));
+        };
+        let query = self.search.read(cx).value();
+        let country = self
+            .country_filter
+            .read(cx)
+            .selected_value()
+            .map_or("", String::as_str);
+        let city = self
+            .city_filter
+            .read(cx)
+            .selected_value()
+            .map_or("", String::as_str);
 
-                    let list = v_virtual_list(
-                        cx.entity(),
-                        "exit-node-browser",
-                        item_sizes,
-                        move |view, visible_range: Range<usize>, _window, cx| {
-                            visible_range
-                                .map(|index| {
-                                    let Some(row) = rows.get(index) else {
-                                        return div().into_any_element();
-                                    };
-                                    view.render_browser_row(index, row, &row_ctx, cx)
-                                })
-                                .collect::<Vec<AnyElement>>()
-                        },
-                    )
-                    .track_scroll(&self.browser_scroll);
-
+        let browser = build_browser(&snapshot.peers, self.scope, &query, country, city);
+        let pane = pane.child(self.browser_filters(browser.counts, cx));
+        if browser.rows.is_empty() {
+            return pane.child(
+                empty.child(
                     div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(list)
-                        .child(Scrollbar::vertical(&self.browser_scroll).viewport_from_layout())
-                        .into_any_element()
-                }
-            }
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No exit nodes match your filters."),
+                ),
+            );
+        }
+        pane.child(self.browser_list(browser.rows, snapshot, state, store, cx))
+    }
+
+    fn browser_list(
+        &self,
+        rows: Vec<BrowserRow>,
+        snapshot: &Arc<TailnetSnapshot>,
+        state: &TailnetState,
+        store: &ConfigStore,
+        cx: &Context<Self>,
+    ) -> Div {
+        let compact = store.config().compact_lists;
+        let item_sizes = Rc::new(
+            rows.iter()
+                .map(|row| size(px(0.), row.height(compact)))
+                .collect::<Vec<Size<Pixels>>>(),
+        );
+        let pin_target = self.pinned_ids(store);
+        let row_ctx = BrowserRowContext {
+            snapshot: snapshot.clone(),
+            compact,
+            active_id: state.active_exit_node_id().cloned(),
+            can_switch: state.allows_exit_node_switch(),
+            can_pin: pin_target.is_some() && (self.editor.is_some() || store.can_save()),
+            pinned_ids: pin_target.unwrap_or_default(),
         };
 
-        style::card(cx)
+        let list = v_virtual_list(
+            cx.entity(),
+            "exit-node-browser",
+            item_sizes,
+            move |view, visible_range: Range<usize>, _window, cx| {
+                visible_range
+                    .map(|index| {
+                        let Some(row) = rows.get(index) else {
+                            return div().into_any_element();
+                        };
+                        view.render_browser_row(index, row, &row_ctx, cx)
+                    })
+                    .collect::<Vec<AnyElement>>()
+            },
+        )
+        .track_scroll(&self.browser_scroll);
+
+        div()
+            .relative()
             .flex_1()
-            .min_w_0()
             .min_h_0()
-            .child(filters)
-            .child(list_area)
+            .child(list)
+            .child(Scrollbar::vertical(&self.browser_scroll).viewport_from_layout())
     }
 
     fn render_browser_row(
@@ -714,7 +692,8 @@ impl ExitNodesView {
                         .child(count.to_string()),
                 )
                 .into_any_element(),
-            BrowserRow::Node { peer } => {
+            BrowserRow::Node { peer_index } => {
+                let peer = &row_ctx.snapshot.peers[*peer_index];
                 let is_active = row_ctx.active_id.as_ref() == Some(&peer.id);
                 let is_pinned = row_ctx.pinned_ids.contains(&peer.id);
                 let name = device_name(peer).to_owned();
@@ -740,7 +719,8 @@ impl ExitNodesView {
                         let _ = actions.try_send(Action::SetExitNode(node_id.clone()));
                     });
 
-                let pin_peer = peer.as_ref().clone();
+                let snapshot = row_ctx.snapshot.clone();
+                let peer_index = *peer_index;
                 let pin_button = Button::new(("browser-pin", index))
                     .xsmall()
                     .icon(IconName::Pin)
@@ -759,7 +739,7 @@ impl ExitNodesView {
                     })
                     .disabled(!row_ctx.can_pin)
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.toggle_pin_for_peer(&pin_peer, cx);
+                        view.toggle_pin_for_peer(&snapshot.peers[peer_index], cx);
                     }));
 
                 let identity = h_flex()
@@ -877,7 +857,7 @@ impl Render for ExitNodesView {
                     .min_h_0()
                     .items_stretch()
                     .gap(px(16.))
-                    .child(self.render_browser_pane(state, store, snapshot, cx))
+                    .child(self.render_browser_pane(state, store, cx))
                     .child(self.render_groups_pane(state, store, snapshot, cx)),
             )
     }
