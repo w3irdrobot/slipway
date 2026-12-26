@@ -7,6 +7,7 @@ mod tailnet_view;
 
 use crate::state::device_name;
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::rems;
 use gpui_kit::{assets::IconName, div, img, prelude::FluentBuilder as _};
 use slipway_core::tailscale::BackendState;
 
@@ -158,7 +159,7 @@ pub struct Shell {
     settings: Entity<settings_view::SettingsView>,
     /// Re-syncs the theme when the system light/dark mode changes.
     _appearance: Subscription,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     live: Tailnet,
     marks: [std::sync::Arc<gpui_kit::RenderImage>; 2],
 }
@@ -178,6 +179,7 @@ impl Shell {
         });
         let mut current = preference;
         let subscriptions = [
+            cx.observe_window_bounds(window, |_, window, cx| style::resize(window, cx)),
             cx.observe(&tailnet.state, |_, _, cx| cx.notify()),
             cx.observe_in(&config, window, move |_, store, window, cx| {
                 let theme = store.read(cx).config().theme;
@@ -248,7 +250,7 @@ impl Shell {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.))
+                                    .text_size(rems(0.8125))
                                     .text_color(cx.theme().muted_foreground)
                                     .child(detail),
                             ),
@@ -258,10 +260,10 @@ impl Shell {
         let brand = h_flex()
             .p(px(20.))
             .gap(px(8.))
-            .child(img(self.marks[usize::from(cx.theme().is_dark())].clone()).size(px(28.)))
-            .child(div().font_semibold().text_size(px(17.)).child("Slipway"));
+            .child(img(self.marks[usize::from(cx.theme().is_dark())].clone()).size(rems(2.)))
+            .child(div().font_semibold().text_xl().child("Slipway"));
         Sidebar::new("navigation")
-            .w(px(208.))
+            .w(rems(13.5))
             .flex_none()
             .header(brand)
             .footer(footer)
@@ -297,7 +299,7 @@ impl Render for Shell {
             .text_color(theme.foreground)
             .child(self.render_title_bar())
             .font_family(theme.font_family.clone())
-            .text_size(px(13.))
+            .text_base()
             .child(
                 h_flex()
                     .items_stretch()
@@ -349,8 +351,14 @@ mod tests {
     use gpui::TestAppContext;
     use slipway_core::config::Appearance;
 
-    #[gpui::test]
-    fn shell_tracks_config_across_views(cx: &mut TestAppContext) {
+    fn test_shell(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Shell>,
+        Entity<ConfigStore>,
+        tempfile::TempDir,
+        &mut gpui::VisualTestContext,
+    ) {
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
         let config = cx.new(|_| ConfigStore::load_from(dir.path().join("config.toml")));
@@ -363,6 +371,30 @@ mod tests {
         };
         let (shell, cx) =
             cx.add_window_view(|window, cx| Shell::new(live, config.clone(), window, cx));
+        (shell, config, dir, cx)
+    }
+
+    #[gpui::test]
+    fn settings_scale_up_and_back_down_with_the_window(cx: &mut TestAppContext) {
+        let (shell, _config, _dir, cx) = test_shell(cx);
+        shell.update(cx, |shell, cx| {
+            shell.tab = ShellTab::RotationSettings;
+            cx.notify();
+        });
+        let maximized = size(px(1920.), px(1080.));
+        for (bounds, expected) in [(WINDOW_SIZE, 16.), (maximized, 20.), (WINDOW_SIZE, 16.)] {
+            cx.simulate_resize(bounds);
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert_eq!(window.rem_size(), px(expected));
+                assert_eq!(cx.theme().font_size, window.rem_size());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn shell_tracks_config_across_views(cx: &mut TestAppContext) {
+        let (shell, config, _dir, cx) = test_shell(cx);
         for (tab, theme, accent) in [
             (ShellTab::RotationSettings, Appearance::Dark, 0x4b8bf7),
             (ShellTab::ExitNodes, Appearance::Light, 0x1d5fd6),

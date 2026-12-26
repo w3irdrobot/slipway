@@ -47,7 +47,7 @@ impl ExitNodesView {
         .child(header);
         let scroll = v_flex().id("groups-pane-scroll").flex_1().min_h_0().gap_2();
         if let Some(draft) = &self.editor {
-            rail.w(px(290.))
+            rail.w(rems(19.))
                 .border_color(cx.theme().primary)
                 .child(
                     scroll
@@ -56,7 +56,7 @@ impl ExitNodesView {
                 )
                 .child(self.editor_footer(draft, snapshot, cx))
         } else {
-            rail.w(px(220.)).child(
+            rail.w(rems(14.)).child(
                 scroll
                     .child(self.render_groups_browser(state, store, snapshot, cx))
                     .overflow_y_scrollbar(),
@@ -110,7 +110,7 @@ impl ExitNodesView {
                 .tooltip(group.name.clone())
                 .flex_1()
                 .min_w_0()
-                .h(px(26.))
+                .h_8()
                 .px_0()
                 .justify_start()
                 .child(
@@ -131,7 +131,7 @@ impl ExitNodesView {
                 .child(
                     Button::new(("edit-group", index))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Pencil)
                         .tooltip("Edit group")
                         .disabled(!store.can_save())
@@ -142,7 +142,7 @@ impl ExitNodesView {
                 .child(
                     Button::new(("delete-group", index))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(IconName::Trash)
                         .tooltip("Delete group")
                         .text_color(cx.theme().danger)
@@ -164,7 +164,7 @@ impl ExitNodesView {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(summary),
                     )
@@ -173,7 +173,7 @@ impl ExitNodesView {
                         row.child(
                             h_flex()
                                 .gap_1()
-                                .text_size(px(11.))
+                                .text_size(rems(0.8125))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(style::dot(true, cx))
                                 .child(format!("{} online", res.online.len()))
@@ -251,7 +251,7 @@ impl ExitNodesView {
             .chain(resolved.offline)
             .collect();
         if !peers.is_empty() {
-            let height = style::row_height(store.config().compact_lists);
+            let height = style::row_height(store.config().compact_lists, cx);
             let sizes = Rc::new(vec![size(px(0.), height); peers.len()]);
             let viewport = height * (peers.len().min(4) as f32);
             let active = state.active_exit_node_id().cloned();
@@ -282,7 +282,7 @@ impl ExitNodesView {
                                     )
                                     .child(
                                         Button::new(("group-use", index))
-                                            .xsmall()
+                                            .small()
                                             .outline()
                                             .label(if current {
                                                 "Active"
@@ -339,7 +339,7 @@ impl ExitNodesView {
                     .child(
                         Button::new(("remove-missing-pin", index))
                             .outline()
-                            .xsmall()
+                            .small()
                             .label("Remove")
                             .disabled(!can_save)
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -373,7 +373,7 @@ impl ExitNodesView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(11.))
+                    .text_size(rems(0.8125))
                     .text_color(cx.theme().muted_foreground)
                     .children(preview),
             )
@@ -459,12 +459,12 @@ impl ExitNodesView {
                     )
                     .child(div().flex_1().truncate().child(label.to_owned()))
                     .when(missing, |r| {
-                        r.child(Tag::warning().xsmall().child("Missing pin"))
+                        r.child(Tag::warning().small().child("Missing pin"))
                     })
                     .child(
                         Button::new(("draft-remove-pin", index))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::X)
                             .tooltip("Remove pin")
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -493,10 +493,10 @@ impl ExitNodesView {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .child(div().flex_1().text_size(px(12.)).child(rule.summary()))
+                    .child(div().flex_1().text_sm().child(rule.summary()))
                     .when_some(snapshot, |r, s| {
                         r.child(
-                            Tag::secondary().xsmall().child(
+                            Tag::secondary().small().child(
                                 s.peers
                                     .iter()
                                     .filter(|p| p.is_exit_node_option && rule.matches(p))
@@ -508,7 +508,7 @@ impl ExitNodesView {
                     .child(
                         Button::new(("draft-remove-rule", index))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(IconName::X)
                             .tooltip("Remove rule")
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -527,7 +527,7 @@ impl ExitNodesView {
             .gap_2()
             .flex_none()
             .child(style::caption("Name", cx))
-            .child(style::input(&self.editor_name, cx).small())
+            .child(style::input(&self.editor_name, cx))
             .when_some(draft.error.as_ref(), |col, message| {
                 col.child(style::error(cx, "group-editor-error", message.clone()))
             })
@@ -543,32 +543,16 @@ impl ExitNodesView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                div().w(px(100.)).child(
-                                    Select::new(&self.rule_kind)
-                                        .small()
-                                        .accessibility_label("Rule kind"),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(style::input(&self.rule_country, cx).small()),
-                            ),
+                            .child(div().w(rems(7.)).h_8().child(
+                                Select::new(&self.rule_kind).accessibility_label("Rule kind"),
+                            ))
+                            .child(div().flex_1().child(style::input(&self.rule_country, cx))),
                     )
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(style::input(&self.rule_city, cx).small()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(style::input(&self.rule_tags, cx).small()),
-                            ),
+                            .child(div().flex_1().child(style::input(&self.rule_city, cx)))
+                            .child(div().flex_1().child(style::input(&self.rule_tags, cx))),
                     )
                     .child(add_rule_button),
             )

@@ -9,6 +9,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     v_flex,
 };
+use gpui_kit::rems;
 use gpui_kit::{
     App, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
@@ -41,6 +42,23 @@ fn tone(dark: bool, light: u32, night: u32) -> Hsla {
     rgb(if dark { night } else { light }).into()
 }
 
+// Keep controls readable at launch and cap growth on ultrawide displays.
+fn base_size(width: Pixels) -> Pixels {
+    let extra = (width - super::WINDOW_SIZE.width).as_f32() / 200.;
+    px(16. + extra.round().clamp(0., 4.))
+}
+
+pub fn resize(window: &mut Window, cx: &mut App) {
+    let size = base_size(window.viewport_size().width);
+    if cx.theme().font_size != size {
+        Theme::update(cx, |theme| {
+            theme.font_size = size;
+            theme.mono_font_size = size * 0.875;
+        });
+    }
+    window.set_rem_size(size);
+}
+
 pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
     let mode = match preference {
         Appearance::System => window.appearance().into(),
@@ -64,8 +82,6 @@ pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
                 *slot = name.into();
             }
         }
-        theme.font_size = px(13.);
-        theme.mono_font_size = px(12.);
         theme.radius = px(10.);
         theme.radius_lg = px(14.);
         let color = |light, dark| tone(mode.is_dark(), light, dark);
@@ -124,10 +140,12 @@ pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
         c.button_foreground = c.foreground;
         c.button_hover = c.list_hover;
     });
+    resize(window, cx);
 }
 
-pub fn row_height(compact: bool) -> Pixels {
-    px(if compact { 34. } else { 52. })
+pub fn row_height(compact: bool, cx: &App) -> Pixels {
+    let height = if compact { 2.375 } else { 3.5 };
+    (cx.theme().font_size * height).round()
 }
 
 pub fn card(cx: &App) -> Div {
@@ -140,22 +158,22 @@ pub fn card(cx: &App) -> Div {
 }
 
 pub fn title(text: &'static str) -> Div {
-    div().font_semibold().text_size(px(20.)).child(text)
+    div().font_semibold().text_size(rems(1.375)).child(text)
 }
 
 pub fn heading(text: impl IntoElement) -> Div {
-    div().font_semibold().text_size(px(15.)).child(text)
+    div().font_semibold().text_lg().child(text)
 }
 
 pub fn faint(cx: &App) -> Hsla {
-    tone(cx.theme().is_dark(), 0x8c96a5, 0x6d7787)
+    tone(cx.theme().is_dark(), 0x637084, 0x99a6ba)
 }
 pub fn warning_soft(cx: &App) -> Hsla {
     tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713)
 }
 pub fn caption(text: &str, cx: &App) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(rems(0.8125))
         .font_semibold()
         .text_color(faint(cx))
         .child(text.to_uppercase())
@@ -180,7 +198,7 @@ pub fn info(
         .id(id)
         .flex_none()
         .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(IconName::Info).size(px(14.)))
+        .child(Icon::new(IconName::Info).size(rems(1.)))
         .tooltip(move |window, cx| Tooltip::new(text.clone()).max_w(px(300.)).build(window, cx))
 }
 
@@ -232,9 +250,7 @@ pub fn operator_warning(copy: impl IntoElement, cx: &App) -> Div {
 pub const DAEMON_UNAVAILABLE: &str = "Slipway can’t reach tailscaled. Check that the service is running. Slipway will retry automatically.";
 
 pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
-    Input::new(state)
-        .bg(cx.theme().colors.list)
-        .text_size(px(13.))
+    Input::new(state).bg(cx.theme().colors.list).text_sm()
 }
 
 pub fn success_soft(cx: &App) -> Hsla {

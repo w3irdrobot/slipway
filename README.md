@@ -19,7 +19,8 @@ a five-field cron schedule in local time.
 
 Under **Appearance**, Slipway follows the system theme by default. Choose
 **Light** or **Dark** to override it. Turn on **Compact lists** for single-line
-device and exit node rows. Hover over an info icon for details.
+device and exit node rows. Widen the window to enlarge text and form fields.
+Hover over an info icon for details.
 
 ## Build, run, and check — all through Nix
 

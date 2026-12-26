@@ -12,6 +12,7 @@ use gpui_kit::component::{
     tag::Tag,
     v_flex, v_virtual_list,
 };
+use gpui_kit::rems;
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Div, ElementId, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Size, Styled as _,
@@ -84,7 +85,7 @@ impl TailnetView {
         };
         Button::new(id.clone())
             .ghost()
-            .xsmall()
+            .small()
             .label(label.to_owned())
             .tooltip(tooltip)
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -194,7 +195,7 @@ impl TailnetView {
                     .child(
                         div()
                             .font_semibold()
-                            .text_size(px(24.))
+                            .text_size(rems(1.625))
                             .child(super::status(state)),
                     )
                     .child(facts),
@@ -217,7 +218,7 @@ impl TailnetView {
             .child(Icon::new(gpui_kit::assets::IconName::LogIn).size(px(28.)));
         let heading = h_flex()
             .gap_2()
-            .child(div().font_semibold().text_size(px(24.)).child("You're signed out of Tailscale"))
+            .child(div().font_semibold().text_size(rems(1.625)).child("You're signed out of Tailscale"))
             .child(style::info(
                 "sign-in-info",
                 "Sign in to Tailscale in your browser to see your tailnet. Slipway picks up the change by itself.",
@@ -265,7 +266,7 @@ impl TailnetView {
                     format!("Copy {address}"),
                     cx,
                 )
-                .when(ip.is_ipv4(), |b| b.w(px(124.)))
+                .when(ip.is_ipv4(), |b| b.w(rems(9.5)))
             }))
     }
 
@@ -304,7 +305,7 @@ impl TailnetView {
         let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
             peers
                 .iter()
-                .map(|_| size(px(0.), style::row_height(compact)))
+                .map(|_| size(px(0.), style::row_height(compact, cx)))
                 .collect(),
         );
         let now = Timestamp::now();
@@ -390,7 +391,7 @@ impl TailnetView {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_sm()
                     .text_color(style::faint(cx))
                     .child(detail.clone()),
             );
@@ -405,7 +406,7 @@ impl TailnetView {
         };
         h_flex()
             .w_full()
-            .h(style::row_height(compact))
+            .h(style::row_height(compact, cx))
             .rounded(px(10.))
             .hover(|row| row.bg(cx.theme().list_hover))
             .px(px(24.))
@@ -421,10 +422,10 @@ impl TailnetView {
             })
             .child(
                 div()
-                    .w(px(110.))
+                    .w(rems(8.))
                     .text_right()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_sm()
                     .text_color(if peer.online {
                         cx.theme().success
                     } else {
@@ -451,7 +452,7 @@ impl Render for TailnetView {
                         line.child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_sm()
                                 .text_color(style::faint(cx))
                                 .child(name),
                         )
@@ -486,12 +487,11 @@ impl Render for TailnetView {
         }
         pane.when_some(state.snapshot(), |view, snapshot| {
             let search = style::input(&self.search, cx)
-                .small()
                 .prefix(IconName::Search)
                 .cleanable(true);
             let (count, list) = self.peer_list(snapshot, cx);
             let header = h_flex()
-                .h(px(60.))
+                .h(rems(4.))
                 .flex_none()
                 .px(px(16.))
                 .gap(px(12.))
@@ -505,7 +505,7 @@ impl Render for TailnetView {
                         .child(count.to_string()),
                 )
                 .child(div().flex_1())
-                .child(div().w(px(240.)).child(search));
+                .child(div().w(rems(18.)).child(search));
             view.child(style::card(cx).flex_1().min_h_0().child(header).child(list))
         })
     }

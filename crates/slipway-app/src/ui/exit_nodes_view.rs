@@ -22,6 +22,7 @@ use gpui_kit::component::{
     tag::Tag,
     v_flex, v_virtual_list,
 };
+use gpui_kit::rems;
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, Size, Styled as _, Subscription, Task, Window,
@@ -60,8 +61,6 @@ impl SelectItem for LocationChoice {
 }
 
 type LocationSelect = SelectState<SearchableVec<LocationChoice>>;
-const SECTION_HEADER_HEIGHT: Pixels = px(32.);
-const LOCATION_HEADER_HEIGHT: Pixels = px(28.);
 
 struct BrowserRowContext {
     snapshot: Arc<TailnetSnapshot>,
@@ -73,11 +72,11 @@ struct BrowserRowContext {
 }
 
 impl BrowserRow {
-    fn height(&self, compact: bool) -> Pixels {
+    fn height(&self, compact: bool, cx: &gpui_kit::App) -> Pixels {
         match self {
-            Self::SectionHeader { .. } => SECTION_HEADER_HEIGHT,
-            Self::Country { .. } | Self::City { .. } => LOCATION_HEADER_HEIGHT,
-            Self::Node { .. } => style::row_height(compact),
+            Self::SectionHeader { .. } => cx.theme().font_size * 2.,
+            Self::Country { .. } | Self::City { .. } => (cx.theme().font_size * 1.75).round(),
+            Self::Node { .. } => style::row_height(compact, cx),
         }
     }
 }
@@ -358,7 +357,6 @@ impl ExitNodesView {
         let actions_clear = self.tailnet.actions.clone();
         let clear_button = Button::new("clear-exit-node")
             .ghost()
-            .small()
             .label("Clear exit node")
             .tooltip("Clear the active exit node")
             .disabled(!has_active_exit || !state.allows(&Action::ClearExitNode))
@@ -369,7 +367,6 @@ impl ExitNodesView {
         let actions_suggested = self.tailnet.actions.clone();
         let suggested_button = Button::new("use-suggested-exit-node")
             .outline()
-            .small()
             .label("Use suggested")
             .tooltip("Select Tailscale's suggested exit node")
             .disabled(!state.allows(&Action::UseSuggestedExitNode))
@@ -392,7 +389,6 @@ impl ExitNodesView {
         let allow_lan_disabled = !state.allows(&Action::SetAllowLanAccess(true));
         let actions_lan = self.tailnet.actions.clone();
         let lan_switch = Switch::new("allow-lan-access")
-            .small()
             .checked(allow_lan_checked)
             .disabled(allow_lan_disabled)
             .label("Allow LAN access")
@@ -413,7 +409,6 @@ impl ExitNodesView {
             )))
             .child(
                 Button::new("reload-config")
-                    .small()
                     .ghost()
                     .label("Reload config")
                     .on_click(cx.listener(|view, _, _, cx| view.reload_config(cx))),
@@ -428,7 +423,6 @@ impl ExitNodesView {
         };
         let copy_button = Button::new("exit-copy-operator")
             .outline()
-            .small()
             .label(label)
             .tooltip(OPERATOR_SETUP_COMMAND)
             .on_click(cx.listener(|view, _, _, cx| {
@@ -460,7 +454,6 @@ impl ExitNodesView {
             .unwrap_or_default();
         TabBar::new("scope")
             .segmented()
-            .small()
             .children(tabs.map(|(_, label, count)| Tab::new().label(format!("{label} {count}"))))
             .selected_index(selected)
             .on_click(cx.listener(move |view, index: &usize, _, cx| {
@@ -472,6 +465,7 @@ impl ExitNodesView {
     fn browser_filters(&self, counts: ScopeCounts, cx: &Context<Self>) -> Div {
         let scope = self.scope_tabs(counts, cx);
         v_flex()
+            .flex_none()
             .gap(px(12.))
             .px(px(16.))
             .py(px(12.))
@@ -480,12 +474,12 @@ impl ExitNodesView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(240.)).child(scope))
+                    .flex_wrap()
+                    .child(div().w(rems(17.)).flex_none().child(scope))
                     .child(
-                        div().flex_1().min_w_0().child(
+                        div().flex_1().min_w(rems(10.)).child(
                             style::input(&self.search, cx)
                                 .prefix(IconName::Search)
-                                .small()
                                 .cleanable(true),
                         ),
                     ),
@@ -494,18 +488,16 @@ impl ExitNodesView {
                 h_flex()
                     .gap_2()
                     .child(
-                        div().flex_1().child(
+                        div().h_8().flex_1().min_w_0().child(
                             Select::new(&self.country_filter)
                                 .placeholder("All countries")
-                                .small()
                                 .cleanable(true),
                         ),
                     )
                     .child(
-                        div().flex_1().child(
+                        div().h_8().flex_1().min_w_0().child(
                             Select::new(&self.city_filter)
                                 .placeholder("All cities")
-                                .small()
                                 .cleanable(true),
                         ),
                     ),
@@ -581,7 +573,7 @@ impl ExitNodesView {
         let compact = store.config().compact_lists;
         let item_sizes = Rc::new(
             rows.iter()
-                .map(|row| size(px(0.), row.height(compact)))
+                .map(|row| size(px(0.), row.height(compact, cx)))
                 .collect::<Vec<Size<Pixels>>>(),
         );
         let pin_target = self.pinned_ids(store);
@@ -629,20 +621,20 @@ impl ExitNodesView {
         match row {
             BrowserRow::SectionHeader { title, count } => h_flex()
                 .w_full()
-                .h(SECTION_HEADER_HEIGHT)
+                .h(row.height(row_ctx.compact, cx))
                 .px(px(24.))
                 .gap_2()
                 .child(style::caption(title, cx))
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(0.8125))
                         .text_color(style::faint(cx))
                         .child(count.to_string()),
                 )
                 .into_any_element(),
             BrowserRow::Country { name, code, count } => h_flex()
                 .w_full()
-                .h(LOCATION_HEADER_HEIGHT)
+                .h(row.height(row_ctx.compact, cx))
                 .px(px(24.))
                 .gap_2()
                 .when(!code.is_empty(), |r| {
@@ -652,7 +644,7 @@ impl ExitNodesView {
                             .px_1()
                             .bg(cx.theme().sidebar)
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(px(11.))
+                            .text_size(rems(0.8125))
                             .child(code.clone()),
                     )
                 })
@@ -661,19 +653,19 @@ impl ExitNodesView {
                         .flex_1()
                         .truncate()
                         .font_semibold()
-                        .text_size(px(12.))
+                        .text_sm()
                         .child(name.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(0.8125))
                         .text_color(style::faint(cx))
                         .child(format!("{count} nodes")),
                 )
                 .into_any_element(),
             BrowserRow::City { name, count } => h_flex()
                 .w_full()
-                .h(LOCATION_HEADER_HEIGHT)
+                .h(row.height(row_ctx.compact, cx))
                 .pl(px(46.))
                 .pr(px(24.))
                 .justify_between()
@@ -681,13 +673,13 @@ impl ExitNodesView {
                     div()
                         .truncate()
                         .font_semibold()
-                        .text_size(px(12.))
+                        .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(name.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(0.8125))
                         .text_color(style::faint(cx))
                         .child(count.to_string()),
                 )
@@ -711,7 +703,7 @@ impl ExitNodesView {
                 let actions = self.tailnet.actions.clone();
                 let node_id = peer.id.clone();
                 let use_button = Button::new(("browser-use", index))
-                    .xsmall()
+                    .small()
                     .outline()
                     .label("Use")
                     .disabled(is_active || !peer.online || !row_ctx.can_switch)
@@ -722,7 +714,7 @@ impl ExitNodesView {
                 let snapshot = row_ctx.snapshot.clone();
                 let peer_index = *peer_index;
                 let pin_button = Button::new(("browser-pin", index))
-                    .xsmall()
+                    .small()
                     .icon(IconName::Pin)
                     .tooltip(if is_pinned {
                         "Unpin from group"
@@ -777,7 +769,7 @@ impl ExitNodesView {
                             r.child(
                                 div()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_sm()
                                     .text_color(style::faint(cx))
                                     .child(text),
                             )
@@ -800,7 +792,7 @@ impl ExitNodesView {
                 div()
                     .w_full()
                     .px(px(8.))
-                    .h(style::row_height(row_ctx.compact))
+                    .h(row.height(row_ctx.compact, cx))
                     .child(line)
                     .into_any_element()
             }

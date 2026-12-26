@@ -4,7 +4,7 @@ use super::{Choice, Tailnet, style};
 use crate::state::{TailnetState, device_name};
 use crate::{autostart, config_store::ConfigStore, state::Action};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IndexPath, Sizable as _,
+    ActiveTheme as _, Disableable as _, IndexPath,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use jiff::Timestamp;
 use slipway_core::config::{Appearance, RotationConfig, RotationStrategy, SlipwayConfig};
@@ -126,7 +126,7 @@ fn row(label: &'static str, help: &'static str, control: impl IntoElement, cx: &
     h_flex()
         .gap_1()
         .px(px(16.))
-        .min_h(px(52.))
+        .min_h(rems(3.5))
         .border_t_1()
         .border_color(cx.theme().border)
         .child(label)
@@ -135,10 +135,19 @@ fn row(label: &'static str, help: &'static str, control: impl IntoElement, cx: &
         .child(control)
 }
 
+// Select fills its parent and applies its own width only to the inner trigger.
+// Give each field the same footprint so it centers on the right of the row.
+fn field(control: impl IntoElement) -> Div {
+    div().flex_none().w(rems(16.)).h_8().child(control)
+}
+
 fn section(label: &'static str, cx: &App) -> Div {
-    style::card(cx)
-        .flex_none()
-        .child(h_flex().px(px(16.)).h(px(44.)).child(style::heading(label)))
+    style::card(cx).flex_none().child(
+        h_flex()
+            .px(px(16.))
+            .h(rems(3.))
+            .child(style::heading(label)),
+    )
 }
 
 impl SettingsView {
@@ -261,11 +270,7 @@ impl SettingsView {
             .gap_2()
             .rounded(px(10.))
             .p_3()
-            .bg(if super::connected(state) {
-                cx.theme().list_active
-            } else {
-                cx.theme().sidebar
-            })
+            .bg(cx.theme().list_active)
             .child(style::fact(
                 "Next rotation",
                 schedule_status(rotation, state),
@@ -274,7 +279,6 @@ impl SettingsView {
             .child(style::fact("Last switch", last, cx))
             .child(
                 Button::new("pause-rotation")
-                    .small()
                     .outline()
                     .disabled(!rotation.enabled)
                     .label(pause_label(rotation, state))
@@ -284,7 +288,6 @@ impl SettingsView {
             )
             .child(
                 Button::new("rotate-now")
-                    .small()
                     .outline()
                     .label("Rotate now")
                     .disabled(!store.can_save() || state.operator_required)
@@ -302,7 +305,6 @@ impl SettingsView {
     ) -> Switch {
         let rotation = &store.config().rotation;
         Switch::new("enable-rotation")
-            .small()
             .accessibility_label("Scheduled rotation")
             .checked(rotation.enabled)
             .disabled(!store.can_save() || (!rotation.enabled && preview.is_err()))
@@ -331,7 +333,7 @@ impl SettingsView {
             Err(message) => message.clone(),
         };
         h_flex()
-            .h(px(52.))
+            .min_h(rems(3.5))
             .px(px(16.))
             .border_t_1()
             .border_color(cx.theme().border)
@@ -339,7 +341,7 @@ impl SettingsView {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_sm()
                     .text_color(if preview.is_ok() {
                         cx.theme().muted_foreground
                     } else {
@@ -349,7 +351,6 @@ impl SettingsView {
             )
             .child(
                 Button::new("apply-schedule")
-                    .small()
                     .primary()
                     .label("Save schedule")
                     .disabled(!store.can_save() || preview.is_err())
@@ -367,25 +368,25 @@ impl SettingsView {
         let preview = Schedule::parse(&draft).and_then(|s| s.next(Timestamp::now()));
         let enable = self.rotation_switch(store, &preview, cx);
         let last_status = self.tailnet.state.read(cx).rotation.last_status.clone();
-        let group = Select::new(&self.group)
-            .small()
-            .placeholder("Choose group")
-            .disabled(!writable)
-            .w(px(200.));
-        let strategy = Select::new(&self.strategy)
-            .small()
-            .disabled(!writable)
-            .w(px(200.));
-        let schedule = div()
-            .w(px(200.))
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(style::input(&self.schedule, cx).small());
+        let group = field(
+            Select::new(&self.group)
+                .accessibility_label("Exit node group")
+                .placeholder("Choose group")
+                .disabled(!writable),
+        );
+        let strategy = field(
+            Select::new(&self.strategy)
+                .accessibility_label("Strategy")
+                .disabled(!writable),
+        );
+        let schedule = field(style::input(&self.schedule, cx))
+            .font_family(cx.theme().mono_font_family.clone());
         style::card(cx)
             .flex_none()
             .child(
                 h_flex()
                     .px(px(16.))
-                    .h(px(52.))
+                    .min_h(rems(3.5))
                     .justify_between()
                     .child(style::heading("Scheduled rotation"))
                     .child(enable),
@@ -437,7 +438,6 @@ impl SettingsView {
 
     fn app(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
         let tray = Switch::new("tray-icon")
-            .small()
             .accessibility_label("Show tray icon")
             .checked(store.config().tray_enabled)
             .disabled(!store.can_save())
@@ -445,7 +445,6 @@ impl SettingsView {
                 view.save(cx, |s| s.tray_enabled = *enabled)
             }));
         let login = Switch::new("autostart")
-            .small()
             .accessibility_label("Start Slipway at login")
             .checked(self.autostart)
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
@@ -485,7 +484,6 @@ impl SettingsView {
         ];
         let theme = TabBar::new("theme")
             .segmented()
-            .small()
             .children(themes.map(|(_, label)| Tab::new().label(label).disabled(!store.can_save())))
             .selected_index(
                 themes
@@ -497,7 +495,6 @@ impl SettingsView {
                 view.save(cx, |s| s.theme = themes[*index].0);
             }));
         let compact = Switch::new("compact")
-            .small()
             .accessibility_label("Compact lists")
             .checked(settings.compact_lists)
             .disabled(!store.can_save())
@@ -508,7 +505,7 @@ impl SettingsView {
             .child(row(
                 "Theme",
                 "System follows your Plasma light/dark setting.",
-                div().w(px(182.)).child(theme),
+                div().w(rems(14.)).child(theme),
                 cx,
             ))
             .child(row(
@@ -523,7 +520,6 @@ impl SettingsView {
         let prefs = &store.config().notifications;
         let disabled = !store.can_save() || !prefs.enabled;
         let enabled = Switch::new("enabled")
-            .small()
             .accessibility_label("Desktop notifications")
             .checked(prefs.enabled)
             .disabled(!store.can_save())
@@ -531,7 +527,6 @@ impl SettingsView {
                 view.save(cx, |s| s.notifications.enabled = *enabled)
             }));
         let failure = Switch::new("failure")
-            .small()
             .accessibility_label("Errors and skipped rotations")
             .checked(prefs.on_failure)
             .disabled(disabled)
@@ -539,7 +534,6 @@ impl SettingsView {
                 view.save(cx, |s| s.notifications.on_failure = *enabled)
             }));
         let success = Switch::new("success")
-            .small()
             .accessibility_label("Successful rotations")
             .checked(prefs.on_rotation)
             .disabled(disabled)
@@ -552,7 +546,7 @@ impl SettingsView {
             .child(
                 h_flex()
                     .px(px(16.))
-                    .h(px(44.))
+                    .h(rems(3.))
                     .justify_between()
                     .child(style::heading("Desktop notifications"))
                     .child(enabled),
@@ -575,8 +569,10 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.config.read(cx);
-        v_flex()
-            .size_full()
+        let form = v_flex()
+            .w_full()
+            .max_w(rems(62.))
+            .flex_none()
             .p(px(24.))
             .gap(px(20.))
             .child(style::title("Rotation & Settings"))
@@ -585,7 +581,11 @@ impl Render for SettingsView {
             .child(self.rotation(store, cx))
             .child(self.app(store, cx))
             .child(self.appearance(store, cx))
-            .child(self.notifications(store, cx))
+            .child(self.notifications(store, cx));
+        v_flex()
+            .size_full()
+            .items_center()
+            .child(form)
             .overflow_y_scrollbar()
     }
 }
@@ -593,6 +593,44 @@ impl Render for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn rotation_select_sits_centered_at_the_right_edge(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        struct GroupRow {
+            group: Entity<SelectState<Vec<GroupOption>>>,
+            bounds: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        }
+
+        impl Render for GroupRow {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let bounds = self.bounds.clone();
+                let control = field(Select::new(&self.group));
+                v_flex().size_full().child(
+                    row("Exit node group", "Group", control, cx)
+                        .w(px(740.))
+                        .on_children_prepainted(move |children, _, _| {
+                            bounds.set(children.last().copied());
+                        }),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let bounds = Rc::new(Cell::new(None));
+        let (_view, cx) = cx.add_window_view(|window, cx| GroupRow {
+            group: cx.new(|cx| {
+                SelectState::new(vec![GroupOption(None)], Some(IndexPath::new(0)), window, cx)
+            }),
+            bounds: bounds.clone(),
+        });
+        cx.run_until_parked();
+        let control = bounds.get().expect("group field was laid out");
+        assert_eq!(control.right(), px(740. - 16.));
+        assert_eq!(control.size.height, px(32.));
+        assert!((control.center().y - px(28.)).abs() <= px(1.));
+    }
 
     #[test]
     fn compound_intervals_and_cron_share_the_schedule_field() {
