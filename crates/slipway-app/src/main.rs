@@ -3,6 +3,7 @@
 mod autostart;
 mod cli;
 mod config_store;
+mod icon;
 mod notifier;
 mod state;
 mod tailscale_runner;
@@ -20,8 +21,6 @@ use tokio::sync::watch;
 use crate::config_store::ConfigStore;
 use crate::state::{Daemon, TailnetState};
 use crate::tray::{Router, TrayAction};
-
-mod icon;
 
 fn main() -> Result<(), String> {
     // gpui reports window and renderer failures through the `log` crate;

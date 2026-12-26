@@ -483,6 +483,27 @@ mod tests {
     }
 
     #[test]
+    fn each_panel_size_uses_the_state_color_in_network_argb() {
+        for (state, color) in [
+            (TrayVisualState::Disconnected, [255, 0xa3, 0xac, 0xb9]),
+            (TrayVisualState::Connected, [255, 0x18, 0x93, 0x5a]),
+            (TrayVisualState::ExitNodeActive, [255, 0x1d, 0x5f, 0xd6]),
+            (TrayVisualState::Warning, [255, 0xd9, 0x73, 0x0d]),
+        ] {
+            for icon in state.icons() {
+                let pixels = icon.data.as_chunks::<4>().0;
+                assert!(pixels.contains(&color), "{state:?} at {}px", icon.width);
+                if state != TrayVisualState::Warning {
+                    assert!(
+                        !pixels.contains(&[255, 0xd9, 0x73, 0x0d]),
+                        "unexpected orange buoy"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn panel_sizes_keep_the_same_mark_across_states() {
         let reference = TrayVisualState::Disconnected.icons();
         assert_eq!(
