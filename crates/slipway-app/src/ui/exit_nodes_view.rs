@@ -1305,9 +1305,13 @@ impl Render for ExitNodesView {
                 view.child(Alert::error("exit-tailscale-problem", problem))
             })
             .child(
+                // `h_flex` centers its children on the cross axis, so the panes
+                // keep their content height and their `flex_1` list areas
+                // collapse to zero. Stretch them to fill the row instead.
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .items_stretch()
                     .gap_3()
                     .child(self.render_groups_pane(state, store, snapshot, cx))
                     .child(self.render_browser_pane(state, store, snapshot, cx)),
@@ -1747,6 +1751,57 @@ mod tests {
         assert_eq!(draft.pinned.len(), 1);
         draft.toggle_pin(pin);
         assert!(draft.pinned.is_empty());
+    }
+
+    mod layout {
+        use gpui::{Entity, TestAppContext, VisualTestContext, px};
+        use slipway_core::tailscale::BackendState;
+
+        use super::super::*;
+        use crate::state::{Daemon, TailnetState, tests};
+
+        /// Opens a window whose tailnet state holds one exit node, so the
+        /// browser has a row to lay out.
+        fn window_with_exit_nodes(
+            cx: &mut TestAppContext,
+        ) -> (Entity<ExitNodesView>, &mut VisualTestContext) {
+            cx.update(gpui_kit::init);
+            let mut snapshot = tests::snapshot(BackendState::Running);
+            snapshot.peers = vec![tests::owned_exit_node()];
+            let tailnet = Tailnet {
+                state: cx.new(|_| TailnetState {
+                    daemon: Daemon::Ready(snapshot.into()),
+                    ..TailnetState::default()
+                }),
+                actions: async_channel::unbounded().0,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let config = cx.new(|_| ConfigStore::load_from(dir.path().join("config.toml")));
+            cx.add_window_view(|window, cx| ExitNodesView::new(tailnet, config, window, cx))
+        }
+
+        #[gpui::test]
+        fn the_browser_list_fills_the_pane_below_the_filters(cx: &mut TestAppContext) {
+            let (view, cx) = window_with_exit_nodes(cx);
+
+            // The scroll handle records the list's viewport from the last
+            // drawn frame, so it shows the height the list really got.
+            let list = view.read_with(cx, |view, _| view.browser_scroll.bounds());
+            assert!(
+                list.size.height > px(0.),
+                "the exit-node list collapsed to zero height: {list:?}"
+            );
+
+            // Filling the pane also means reaching the bottom of the window:
+            // a centered, content-height pane stops short of it.
+            let window = cx.update(|window, _| window.bounds());
+            let padding = px(24.);
+            assert!(
+                list.bottom() <= window.bottom() && list.bottom() >= window.bottom() - padding,
+                "the exit-node list does not reach the bottom of the window: \
+                 list {list:?}, window {window:?}"
+            );
+        }
     }
 
     mod config_observers {

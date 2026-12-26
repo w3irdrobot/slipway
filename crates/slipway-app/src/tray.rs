@@ -162,6 +162,10 @@ impl TrayBackend for KsniTray {
 }
 
 impl ksni::Tray for KsniTray {
+    // ksni derives the SNI `ItemIsMenu` property from this, so Plasma opens
+    // the menu on a plain left click instead of calling `activate`.
+    const MENU_ON_ACTIVATE: bool = true;
+
     fn id(&self) -> String {
         "slipway".into()
     }
