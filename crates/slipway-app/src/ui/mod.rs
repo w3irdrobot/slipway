@@ -29,6 +29,24 @@ use exit_nodes_view::ExitNodesView;
 use tailnet_view::TailnetView;
 
 #[derive(Clone)]
+struct Choice<T> {
+    value: T,
+    label: &'static str,
+}
+
+impl<T: Clone + PartialEq> gpui_kit::component::select::SelectItem for Choice<T> {
+    type Value = T;
+
+    fn title(&self) -> SharedString {
+        self.label.into()
+    }
+
+    fn value(&self) -> &T {
+        &self.value
+    }
+}
+
+#[derive(Clone)]
 pub struct Tailnet {
     pub state: Entity<TailnetState>,
     pub actions: async_channel::Sender<Action>,

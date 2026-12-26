@@ -29,12 +29,11 @@ use gpui_kit::{
 use slipway_core::groups::{ExitNodeGroup, PinnedNode, RuleKind};
 use slipway_core::tailscale::{NodeId, PeerInfo, TailnetSnapshot};
 
-use super::{Tailnet, style};
+use super::{Choice, Tailnet, style};
 use crate::config_store::ConfigStore;
 use crate::state::{Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    IndexPath,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     tab::{Tab, TabBar},
 };
@@ -43,7 +42,7 @@ const COPY_FEEDBACK_DURATION: Duration = Duration::from_secs(2);
 const GROUPS_HELP: &str = "Select a group to pin nodes to it. Pinned nodes are always members. Rules add any matching node.";
 const RULES_HELP: &str =
     "All fields within one rule must match. A node matching any rule is included.";
-const RULE_KINDS: [RuleKind; 3] = [RuleKind::Mullvad, RuleKind::Owned, RuleKind::Any];
+type RuleKinds = Vec<Choice<RuleKind>>;
 
 impl SelectItem for LocationChoice {
     type Value = String;
@@ -89,7 +88,7 @@ pub(super) struct ExitNodesView {
     country_filter: Entity<LocationSelect>,
     city_filter: Entity<LocationSelect>,
     locations: [Vec<LocationChoice>; 2],
-    rule_kind: Entity<SelectState<Vec<String>>>,
+    rule_kind: Entity<SelectState<RuleKinds>>,
     member_scroll: VirtualListScrollHandle,
     browser_scroll: VirtualListScrollHandle,
     selected_group: Option<String>,
@@ -119,8 +118,16 @@ impl ExitNodesView {
                     .searchable(true)
             })
         });
-        let kinds = RULE_KINDS.map(|k| k.label().to_owned()).to_vec();
-        let rule_kind = cx.new(|cx| SelectState::new(kinds, Some(IndexPath::new(0)), window, cx));
+        let rule_kind = cx.new(|cx| {
+            let kinds: RuleKinds = [RuleKind::Mullvad, RuleKind::Owned, RuleKind::Any]
+                .into_iter()
+                .map(|kind| Choice {
+                    value: kind,
+                    label: kind.label(),
+                })
+                .collect();
+            SelectState::new(kinds, None, window, cx)
+        });
         let editor_name = cx.new(|cx| InputState::new(window, cx).placeholder("Group name"));
         let rule_country = cx.new(|cx| InputState::new(window, cx).placeholder("Country code"));
         let rule_city = cx.new(|cx| InputState::new(window, cx).placeholder("City"));
@@ -172,19 +179,14 @@ impl ExitNodesView {
                 &city_filter,
                 |_, _, _: &SelectEvent<SearchableVec<LocationChoice>>, cx| cx.notify(),
             ),
-            cx.subscribe(
-                &rule_kind,
-                |view, _, event: &SelectEvent<Vec<String>>, cx| {
-                    if let SelectEvent::Confirm(Some(label)) = event
-                        && let Some(kind) =
-                            RULE_KINDS.into_iter().find(|kind| kind.label() == label)
-                        && let Some(draft) = view.editor.as_mut()
-                    {
-                        draft.new_rule_kind = kind;
-                        cx.notify();
-                    }
-                },
-            ),
+            cx.subscribe(&rule_kind, |view, _, event: &SelectEvent<RuleKinds>, cx| {
+                if let SelectEvent::Confirm(Some(kind)) = event
+                    && let Some(draft) = view.editor.as_mut()
+                {
+                    draft.new_rule_kind = *kind;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&editor_name, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -261,7 +263,7 @@ impl ExitNodesView {
 
     fn reset_editor_inputs(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.rule_kind.update(cx, |s, cx| {
-            s.set_selected_index(Some(IndexPath::new(0)), window, cx)
+            s.set_selected_value(&RuleKind::Mullvad, window, cx)
         });
         let name = name.to_owned();
         self.editor_name

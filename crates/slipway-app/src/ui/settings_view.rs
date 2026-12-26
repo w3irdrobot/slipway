@@ -1,6 +1,6 @@
 //! Rotation controls share the same config and controller as the tray.
 
-use super::{Tailnet, style};
+use super::{Choice, Tailnet, style};
 use crate::state::{TailnetState, device_name};
 use crate::{autostart, config_store::ConfigStore, state::Action};
 use gpui_kit::component::{
@@ -60,19 +60,14 @@ fn group_index(settings: &SlipwayConfig) -> Option<IndexPath> {
     }
 }
 
-fn strategy_index(strategy: RotationStrategy) -> IndexPath {
-    IndexPath::new(match strategy {
-        RotationStrategy::Random => 0,
-        RotationStrategy::RoundRobin => 1,
-    })
-}
+type Strategies = Vec<Choice<RotationStrategy>>;
 
 pub struct SettingsView {
     tailnet: Tailnet,
     config: Entity<ConfigStore>,
     schedule: Entity<InputState>,
     group: Entity<SelectState<Vec<GroupOption>>>,
-    strategy: Entity<SelectState<Vec<String>>>,
+    strategy: Entity<SelectState<Strategies>>,
     autostart: bool,
     autostart_error: Option<String>,
     _subscriptions: [Subscription; 5],
@@ -167,15 +162,22 @@ impl SettingsView {
         let settings = config.read(cx).config();
         let items = groups(settings);
         let selected = group_index(settings);
-        let strategy_row = strategy_index(settings.rotation.strategy);
+        let selected_strategy = settings.rotation.strategy;
         let group = cx.new(|cx| SelectState::new(items, selected, window, cx));
         let strategy = cx.new(|cx| {
-            SelectState::new(
-                vec![String::from("Random"), String::from("Round robin")],
-                Some(strategy_row),
-                window,
-                cx,
-            )
+            let items = vec![
+                Choice {
+                    value: RotationStrategy::Random,
+                    label: "Random",
+                },
+                Choice {
+                    value: RotationStrategy::RoundRobin,
+                    label: "Round robin",
+                },
+            ];
+            let mut state = SelectState::new(items, None, window, cx);
+            state.set_selected_value(&selected_strategy, window, cx);
+            state
         });
         let subscriptions = [
             cx.subscribe(
@@ -186,32 +188,23 @@ impl SettingsView {
                     }
                 },
             ),
-            cx.subscribe(
-                &strategy,
-                |view, _, event: &SelectEvent<Vec<String>>, cx| {
-                    if let SelectEvent::Confirm(Some(name)) = event {
-                        view.save(cx, |s| {
-                            s.rotation.strategy = if name == "Random" {
-                                RotationStrategy::Random
-                            } else {
-                                RotationStrategy::RoundRobin
-                            }
-                        });
-                    }
-                },
-            ),
+            cx.subscribe(&strategy, |view, _, event: &SelectEvent<Strategies>, cx| {
+                if let SelectEvent::Confirm(Some(strategy)) = event {
+                    view.save(cx, |s| s.rotation.strategy = *strategy);
+                }
+            }),
             cx.observe(&tailnet.state, |_, _, cx| cx.notify()),
             cx.observe_in(&config, window, |view, config, window, cx| {
                 let settings = config.read(cx).config();
                 let items = groups(settings);
                 let selected = group_index(settings);
-                let strategy = strategy_index(settings.rotation.strategy);
+                let strategy = settings.rotation.strategy;
                 view.group.update(cx, |state, cx| {
                     state.set_items(items, window, cx);
                     state.set_selected_index(selected, window, cx);
                 });
                 view.strategy.update(cx, |state, cx| {
-                    state.set_selected_index(Some(strategy), window, cx)
+                    state.set_selected_value(&strategy, window, cx)
                 });
                 cx.notify();
             }),
@@ -244,6 +237,7 @@ impl SettingsView {
         });
         cx.notify();
     }
+
     fn rotation_status(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
         let rotation = &store.config().rotation;
         let state = self.tailnet.state.read(cx);
@@ -300,21 +294,18 @@ impl SettingsView {
             )
     }
 
-    fn rotation(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
-        let settings = store.config();
-        let rotation = &settings.rotation;
-        let writable = store.can_save();
-        let draft = self.draft(cx);
-        let preview = Schedule::parse(&draft).and_then(|s| s.next(Timestamp::now()));
-        let validation = match &preview {
-            Ok(next) => format!("Schedule preview: next run {}", local_time(*next)),
-            Err(message) => message.clone(),
-        };
-        let enable = Switch::new("enable-rotation")
+    fn rotation_switch(
+        &self,
+        store: &ConfigStore,
+        preview: &Result<Timestamp, String>,
+        cx: &Context<Self>,
+    ) -> Switch {
+        let rotation = &store.config().rotation;
+        Switch::new("enable-rotation")
             .small()
             .accessibility_label("Scheduled rotation")
             .checked(rotation.enabled)
-            .disabled(!writable || (!rotation.enabled && preview.is_err()))
+            .disabled(!store.can_save() || (!rotation.enabled && preview.is_err()))
             .on_change(cx.listener(move |view, enabled: &bool, _, cx| {
                 let mut draft = view.draft(cx);
                 draft.enabled = *enabled;
@@ -325,7 +316,57 @@ impl SettingsView {
                         settings.rotation.enabled = false;
                     }
                 });
-            }));
+            }))
+    }
+
+    fn schedule_footer(
+        &self,
+        draft: RotationConfig,
+        preview: Result<Timestamp, String>,
+        store: &ConfigStore,
+        cx: &Context<Self>,
+    ) -> Div {
+        let validation = match &preview {
+            Ok(next) => format!("Schedule preview: next run {}", local_time(*next)),
+            Err(message) => message.clone(),
+        };
+        h_flex()
+            .h(px(52.))
+            .px(px(16.))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .gap_2()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(if preview.is_ok() {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().danger
+                    })
+                    .child(validation),
+            )
+            .child(
+                Button::new("apply-schedule")
+                    .small()
+                    .primary()
+                    .label("Save schedule")
+                    .disabled(!store.can_save() || preview.is_err())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.save(cx, |s| s.rotation = draft.clone())
+                    })),
+            )
+    }
+
+    fn rotation(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
+        let settings = store.config();
+        let rotation = &settings.rotation;
+        let writable = store.can_save();
+        let draft = self.draft(cx);
+        let preview = Schedule::parse(&draft).and_then(|s| s.next(Timestamp::now()));
+        let enable = self.rotation_switch(store, &preview, cx);
+        let last_status = self.tailnet.state.read(cx).rotation.last_status.clone();
         let group = Select::new(&self.group)
             .small()
             .placeholder("Choose group")
@@ -342,13 +383,28 @@ impl SettingsView {
         style::card(cx)
             .flex_none()
             .child(
-                h_flex().px(px(16.)).h(px(52.))
+                h_flex()
+                    .px(px(16.))
+                    .h(px(52.))
                     .justify_between()
                     .child(style::heading("Scheduled rotation"))
                     .child(enable),
             )
-            .child(div().px(px(16.)).pb(px(16.)).child(self.rotation_status(store, cx)))
-            .when_some(self.tailnet.state.read(cx).rotation.last_status.clone(),|card,text|card.child(div().px(px(16.)).pb(px(8.)).text_color(cx.theme().muted_foreground).child(text)))
+            .child(
+                div()
+                    .px(px(16.))
+                    .pb(px(16.))
+                    .child(self.rotation_status(store, cx)),
+            )
+            .when_some(last_status, |card, text| {
+                card.child(
+                    div()
+                        .px(px(16.))
+                        .pb(px(8.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text),
+                )
+            })
             .child(row(
                 "Exit node group",
                 "Rotation picks from the online nodes in this group.",
@@ -363,7 +419,10 @@ impl SettingsView {
             })
             .child(row(
                 "Schedule",
-                "An interval like 15m or 1h 30m, or a five-field cron in local time (minute hour day month weekday). 0 */2 * * * = every 2 hours, on the hour.",
+                concat!(
+                    "An interval like 15m or 1h 30m, or a five-field cron in local time ",
+                    "(minute hour day month weekday). 0 */2 * * * = every 2 hours, on the hour.",
+                ),
                 schedule,
                 cx,
             ))
@@ -373,31 +432,7 @@ impl SettingsView {
                 strategy,
                 cx,
             ))
-            .child(
-                h_flex().h(px(52.)).px(px(16.)).border_t_1().border_color(cx.theme().border)
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(if preview.is_ok() {
-                                cx.theme().muted_foreground
-                            } else {
-                                cx.theme().danger
-                            })
-                            .child(validation),
-                    )
-                    .child(
-                        Button::new("apply-schedule")
-                            .small()
-                            .primary()
-                            .label("Save schedule")
-                            .disabled(!writable || preview.is_err())
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.save(cx, |s| s.rotation = draft.clone())
-                            })),
-                    ),
-            )
+            .child(self.schedule_footer(draft, preview, store, cx))
     }
 
     fn app(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
@@ -443,22 +478,23 @@ impl SettingsView {
 
     fn appearance(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
         let settings = store.config();
-        let themes = [Appearance::System, Appearance::Light, Appearance::Dark];
+        let themes = [
+            (Appearance::System, "System"),
+            (Appearance::Light, "Light"),
+            (Appearance::Dark, "Dark"),
+        ];
         let theme = TabBar::new("theme")
             .segmented()
             .small()
-            .children(
-                ["System", "Light", "Dark"]
-                    .map(|s| Tab::new().label(s).disabled(!store.can_save())),
-            )
+            .children(themes.map(|(_, label)| Tab::new().label(label).disabled(!store.can_save())))
             .selected_index(
                 themes
                     .iter()
-                    .position(|t| *t == settings.theme)
+                    .position(|(theme, _)| *theme == settings.theme)
                     .unwrap_or_default(),
             )
             .on_click(cx.listener(move |view, index: &usize, _, cx| {
-                view.save(cx, |s| s.theme = themes[*index]);
+                view.save(cx, |s| s.theme = themes[*index].0);
             }));
         let compact = Switch::new("compact")
             .small()
@@ -485,54 +521,54 @@ impl SettingsView {
 
     fn notifications(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
         let prefs = &store.config().notifications;
-        let mut content = style::card(cx).flex_none();
-        for (id, label, checked, help) in [
-            (
-                "enabled",
-                "Desktop notifications",
-                prefs.enabled,
-                "Turn desktop notifications on or off.",
-            ),
-            (
-                "failure",
-                "Errors and skipped rotations",
-                prefs.on_failure,
-                "Tell me when a rotation fails or a group has no online nodes.",
-            ),
-            (
-                "success",
-                "Successful rotations",
-                prefs.on_rotation,
-                "A quiet note each time Slipway switches exit nodes.",
-            ),
-        ] {
-            let control = Switch::new(id)
-                .small()
-                .accessibility_label(label)
-                .checked(checked)
-                .disabled(!store.can_save() || (id != "enabled" && !prefs.enabled))
-                .on_change(cx.listener(move |view, checked: &bool, _, cx| {
-                    view.save(cx, |settings| {
-                        let prefs = &mut settings.notifications;
-                        match id {
-                            "enabled" => prefs.enabled = *checked,
-                            "failure" => prefs.on_failure = *checked,
-                            _ => prefs.on_rotation = *checked,
-                        }
-                    })
-                }));
-            content = content.child(if id == "enabled" {
+        let disabled = !store.can_save() || !prefs.enabled;
+        let enabled = Switch::new("enabled")
+            .small()
+            .accessibility_label("Desktop notifications")
+            .checked(prefs.enabled)
+            .disabled(!store.can_save())
+            .on_change(cx.listener(|view, enabled: &bool, _, cx| {
+                view.save(cx, |s| s.notifications.enabled = *enabled)
+            }));
+        let failure = Switch::new("failure")
+            .small()
+            .accessibility_label("Errors and skipped rotations")
+            .checked(prefs.on_failure)
+            .disabled(disabled)
+            .on_change(cx.listener(|view, enabled: &bool, _, cx| {
+                view.save(cx, |s| s.notifications.on_failure = *enabled)
+            }));
+        let success = Switch::new("success")
+            .small()
+            .accessibility_label("Successful rotations")
+            .checked(prefs.on_rotation)
+            .disabled(disabled)
+            .on_change(cx.listener(|view, enabled: &bool, _, cx| {
+                view.save(cx, |s| s.notifications.on_rotation = *enabled)
+            }));
+
+        style::card(cx)
+            .flex_none()
+            .child(
                 h_flex()
                     .px(px(16.))
                     .h(px(44.))
                     .justify_between()
-                    .child(style::heading(label))
-                    .child(control)
-            } else {
-                row(label, help, control, cx)
-            });
-        }
-        content
+                    .child(style::heading("Desktop notifications"))
+                    .child(enabled),
+            )
+            .child(row(
+                "Errors and skipped rotations",
+                "Tell me when a rotation fails or a group has no online nodes.",
+                failure,
+                cx,
+            ))
+            .child(row(
+                "Successful rotations",
+                "A quiet note each time Slipway switches exit nodes.",
+                success,
+                cx,
+            ))
     }
 }
 
