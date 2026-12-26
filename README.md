@@ -60,61 +60,34 @@ sudo tailscale set --operator=$USER
 slipway
 ```
 
-In **Rotation & Settings**, enable **Show tray icon** to keep the scheduler
-running when you close the window. The tray menu lets you connect or
-disconnect, rotate now, reopen Slipway, or quit. A gray minus means
-disconnected, a green check means connected, and a blue arrow means an
-active exit node. Hover over the orange exclamation mark for the warning.
-Turn off the tray icon to quit on close. `slipway --minimized` opens the
-window if the tray is disabled or unavailable.
+Closing the window doesn't stop Slipway. With the tray icon on (the
+default), the app keeps running in the system tray, and scheduled rotation
+keeps switching exit nodes while the window is closed. In the tray menu,
+**Open Slipway** brings the window back and **Quit** stops the app and its
+schedule. The menu also lets you connect or disconnect and rotate now.
 
-**Start Slipway at login** writes `$XDG_CONFIG_HOME/autostart/slipway.desktop`
-with `--minimized`. It prefers the matching installed wrapper at
-`~/.nix-profile/bin/slipway`. When running another build it uses that
-build's absolute launcher path. After installing or upgrading, start the
-installed version and toggle login off and on if the entry points into
-`/nix/store`. The profile path follows upgrades and survives garbage collection.
+A gray minus means disconnected, a green check means connected, and a blue
+arrow means an active exit node. Hover over the orange exclamation mark for
+the warning. If you turn off **Show tray icon** in **Rotation & Settings**,
+closing the window quits Slipway, and rotation stops with it.
 
-## Rotate from a shell or timer
+**Start Slipway at login** launches Slipway minimized to the tray when you
+log in, so rotation starts without opening the window. Turn it on from the
+copy you installed with `nix profile install .`: that copy runs from
+`~/.nix-profile/bin/slipway`, a path that stays put across upgrades. A copy
+started with `nix run` lives at a `/nix/store/...` path that changes on every
+rebuild, so a login entry made from it eventually breaks.
 
-`slipway rotate` requests one switch using your configured group and
-strategy. It forwards to the open app or runs on its own and exits.
-If Tailscale is disconnected or no candidate is online, it leaves the
-current routing in place. Picking an exit node manually pauses the
-built-in schedule until you resume it.
+## Rotate from a shell
 
-For rotation while the GUI is closed, turn off scheduled rotation in
-Slipway to avoid duplicate switches and create these two user units.
+`slipway rotate` asks for one switch now, using your configured group and
+strategy. If Slipway is running, the command hands the request to it.
+Otherwise it switches once and exits. If Tailscale is disconnected or no
+candidate is online, it leaves the current routing in place. Picking an exit
+node manually pauses the built-in schedule until you resume it.
 
-`~/.config/systemd/user/slipway-rotate.service`
-
-```ini
-[Unit]
-Description=Switch Slipway exit node
-
-[Service]
-Type=oneshot
-ExecStart=%h/.nix-profile/bin/slipway rotate
-```
-
-`~/.config/systemd/user/slipway-rotate.timer`
-
-```ini
-[Unit]
-Description=Rotate Slipway exit node every 30 minutes
-
-[Timer]
-OnStartupSec=30min
-OnUnitActiveSec=30min
-
-[Install]
-WantedBy=timers.target
-```
-
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now slipway-rotate.timer
-```
+You don't need a timer or systemd unit for scheduled rotation; the running
+app handles it.
 
 ## Files and troubleshooting
 
