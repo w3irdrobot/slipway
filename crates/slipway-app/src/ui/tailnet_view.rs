@@ -23,7 +23,7 @@ use slipway_core::tailscale::{PeerInfo, TailnetSnapshot};
 use super::{Tailnet, style};
 use crate::config_store::ConfigStore;
 use crate::state::{
-    Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name, filter_tailnet_peers,
+    Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name, filter_tailnet_peers,
     format_last_seen, format_location,
 };
 
@@ -200,6 +200,40 @@ impl TailnetView {
                     .child(facts),
             ),
         )
+    }
+
+    fn signed_out(&self, state: &TailnetState, cx: &Context<Self>) -> Div {
+        let label = if state.login_pending {
+            "Waiting for sign-in link…"
+        } else {
+            "Sign in with browser"
+        };
+        let icon = h_flex()
+            .justify_center()
+            .size(px(64.))
+            .rounded(px(20.))
+            .bg(style::warning_soft(cx))
+            .text_color(cx.theme().warning)
+            .child(Icon::new(gpui_kit::assets::IconName::LogIn).size(px(28.)));
+        let heading = h_flex()
+            .gap_2()
+            .child(div().font_semibold().text_size(px(24.)).child("You're signed out of Tailscale"))
+            .child(style::info(
+                "sign-in-info",
+                "Sign in to Tailscale in your browser to see your tailnet. Slipway picks up the change by itself.",
+                cx,
+            ));
+        style::card(cx)
+            .flex_1()
+            .justify_center()
+            .items_center()
+            .gap(px(16.))
+            .child(icon)
+            .child(heading)
+            .child(
+                self.tailnet
+                    .action_button("sign-in-browser", Action::SignIn, label, state),
+            )
     }
 
     fn operator_banner(&self, cx: &Context<Self>) -> Div {
@@ -448,12 +482,7 @@ impl Render for TailnetView {
             pane = pane.child(style::error(cx, "tailscale-problem", problem));
         }
         if state.needs_login() {
-            return pane.child(style::card(cx).flex_1().justify_center().items_center().gap(px(16.))
-                .child(h_flex().justify_center().size(px(64.)).rounded(px(20.)).bg(style::warning_soft(cx)).text_color(cx.theme().warning)
-                    .child(Icon::new(gpui_kit::assets::IconName::LogIn).size(px(28.))))
-                .child(h_flex().gap_2().child(div().font_semibold().text_size(px(24.)).child("You're signed out of Tailscale"))
-                    .child(style::info("sign-in-info","Sign in to Tailscale in your browser to see your tailnet. Slipway picks up the change by itself.",cx)))
-                .child(self.tailnet.connection_button("sign-in-browser",true,cx)));
+            return pane.child(self.signed_out(state, cx));
         }
         pane.when_some(state.snapshot(), |view, snapshot| {
             let search = style::input(&self.search, cx)

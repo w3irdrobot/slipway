@@ -83,23 +83,43 @@ fn status(state: &TailnetState) -> &'static str {
     }
 }
 
+fn sidebar_detail(state: &TailnetState) -> String {
+    let Some(snapshot) = state.snapshot() else {
+        return String::new();
+    };
+    match snapshot.backend_state {
+        BackendState::Running => {
+            let Some(id) = state.active_exit_node_id() else {
+                return "Direct · no exit node".into();
+            };
+            let peer = snapshot.peers.iter().find(|peer| &peer.id == id);
+            let name = peer.map_or(id.as_str(), device_name);
+            format!("via {name}")
+        }
+        BackendState::Stopped => "Tailscale is turned off".into(),
+        _ if state.needs_login() => "Sign in to reach your tailnet".into(),
+        _ => snapshot.tailnet_name.clone().unwrap_or_default(),
+    }
+}
+
 impl Tailnet {
-    fn connection_button(&self, id: &'static str, browser: bool, cx: &App) -> Button {
-        let state = self.state.read(cx);
+    fn connection_button(&self, state: &TailnetState) -> Button {
         let action = if state.needs_login() {
             Action::SignIn
         } else {
             state.connection_action()
         };
-        let label = if browser {
-            if state.login_pending {
-                "Waiting for sign-in link…"
-            } else {
-                "Sign in with browser"
-            }
-        } else {
-            action.label()
-        };
+        let label = action.label();
+        self.action_button("connection-action", action, label, state)
+    }
+
+    fn action_button(
+        &self,
+        id: &'static str,
+        action: Action,
+        label: &'static str,
+        state: &TailnetState,
+    ) -> Button {
         let actions = self.actions.clone();
         Button::new(id)
             .label(label)
@@ -182,27 +202,7 @@ impl Shell {
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         let state = self.live.state.read(cx);
-        let snapshot = state.snapshot();
-        let peer = snapshot.and_then(|s| {
-            s.peers
-                .iter()
-                .find(|p| Some(&p.id) == state.active_exit_node_id())
-        });
-        let detail = if connected(state) {
-            match (peer, state.active_exit_node_id()) {
-                (Some(p), _) => format!("via {}", device_name(p)),
-                (_, Some(id)) => format!("via {id}"),
-                _ => "Direct · no exit node".into(),
-            }
-        } else if state.needs_login() {
-            "Sign in to reach your tailnet".into()
-        } else if status(state) == "Disconnected" {
-            "Tailscale is turned off".into()
-        } else {
-            snapshot
-                .and_then(|s| s.tailnet_name.clone())
-                .unwrap_or_default()
-        };
+        let detail = sidebar_detail(state);
         let color = if connected(state) {
             cx.theme().success
         } else if state.needs_login() {
@@ -236,11 +236,7 @@ impl Shell {
                             ),
                     ),
             )
-            .child(
-                self.live
-                    .connection_button("connection-action", false, cx)
-                    .w_full(),
-            );
+            .child(self.live.connection_button(state).w_full());
         let brand = h_flex()
             .p(px(20.))
             .gap(px(8.))
