@@ -1,7 +1,7 @@
 //! Slipway palette and shared desktop controls.
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, ThemeRegistry,
     alert::Alert,
     h_flex,
     input::{Input, InputState},
@@ -16,7 +16,39 @@ use gpui_kit::{
 };
 use slipway_core::config::Appearance;
 
-pub fn load_fonts(cx: &App) {
+pub fn init(cx: &mut App) {
+    load_fonts(cx);
+    // Kit probes the platform defaults during init, before the first window.
+    let families = cx.text_system().all_font_names();
+    let mut theme = Theme::default();
+    for (slot, choices) in [
+        (&mut theme.font_family, ["Plus Jakarta Sans", "Noto Sans"]),
+        (
+            &mut theme.mono_font_family,
+            ["JetBrains Mono", "Noto Sans Mono"],
+        ),
+    ] {
+        if let Some(name) = choices
+            .into_iter()
+            .find(|name| families.iter().any(|family| family == name))
+        {
+            *slot = name.into();
+        }
+    }
+    cx.set_global(theme);
+    gpui_kit::init(cx);
+
+    // Supplying a theme early skips Kit's assignment of the registered presets.
+    let registry = ThemeRegistry::global(cx);
+    let light = registry.default_light_theme().clone();
+    let dark = registry.default_dark_theme().clone();
+    Theme::update(cx, |theme| {
+        theme.light_theme = light;
+        theme.dark_theme = dark;
+    });
+}
+
+fn load_fonts(cx: &App) {
     let Some(paths) = std::env::var_os("SLIPWAY_FONTS") else {
         return;
     };
@@ -44,8 +76,7 @@ fn tone(dark: bool, light: u32, night: u32) -> Hsla {
 
 // Keep controls readable at launch and cap growth on ultrawide displays.
 fn base_size(width: Pixels) -> Pixels {
-    let extra = (width - super::WINDOW_SIZE.width).as_f32() / 200.;
-    px(16. + extra.round().clamp(0., 4.))
+    if width >= px(1440.) { px(17.) } else { px(16.) }
 }
 
 pub fn resize(window: &mut Window, cx: &mut App) {
@@ -66,22 +97,7 @@ pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
         Appearance::Dark => ThemeMode::Dark,
     };
     Theme::change(mode, Some(window), cx);
-    let families = cx.text_system().all_font_names();
     Theme::update(cx, |theme| {
-        for (slot, choices) in [
-            (&mut theme.font_family, ["Plus Jakarta Sans", "Noto Sans"]),
-            (
-                &mut theme.mono_font_family,
-                ["JetBrains Mono", "Noto Sans Mono"],
-            ),
-        ] {
-            if let Some(name) = choices
-                .into_iter()
-                .find(|name| families.iter().any(|family| family == name))
-            {
-                *slot = name.into();
-            }
-        }
         theme.radius = px(10.);
         theme.radius_lg = px(14.);
         let color = |light, dark| tone(mode.is_dark(), light, dark);
@@ -114,7 +130,7 @@ pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
         c.info = c.primary;
         c.accent = c.primary;
         c.primary_hover = color(0x1750b8, 0x6a9ff8);
-        c.primary_active = c.primary_hover;
+        c.primary_active = color(0x103d91, 0x93baff);
         c.list_active = color(0xe2ebfc, 0x1a2a47);
         c.sidebar_accent = c.list_active;
         c.sidebar_accent_foreground = c.primary;
@@ -144,7 +160,7 @@ pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
 }
 
 pub fn row_height(compact: bool, cx: &App) -> Pixels {
-    let height = if compact { 2.375 } else { 3.5 };
+    let height = if compact { 2.25 } else { 3.375 };
     (cx.theme().font_size * height).round()
 }
 
@@ -158,11 +174,11 @@ pub fn card(cx: &App) -> Div {
 }
 
 pub fn title(text: &'static str) -> Div {
-    div().font_semibold().text_size(rems(1.375)).child(text)
+    div().font_semibold().text_size(px(20.)).child(text)
 }
 
 pub fn heading(text: impl IntoElement) -> Div {
-    div().font_semibold().text_lg().child(text)
+    div().font_semibold().text_base().child(text)
 }
 
 pub fn faint(cx: &App) -> Hsla {

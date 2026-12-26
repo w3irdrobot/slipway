@@ -260,10 +260,10 @@ impl Shell {
         let brand = h_flex()
             .p(px(20.))
             .gap(px(8.))
-            .child(img(self.marks[usize::from(cx.theme().is_dark())].clone()).size(rems(2.)))
-            .child(div().font_semibold().text_xl().child("Slipway"));
+            .child(img(self.marks[usize::from(cx.theme().is_dark())].clone()).size(px(28.)))
+            .child(div().font_semibold().text_size(px(17.)).child("Slipway"));
         Sidebar::new("navigation")
-            .w(rems(13.5))
+            .w(px(208.))
             .flex_none()
             .header(brand)
             .footer(footer)
@@ -299,7 +299,7 @@ impl Render for Shell {
             .text_color(theme.foreground)
             .child(self.render_title_bar())
             .font_family(theme.font_family.clone())
-            .text_base()
+            .text_size(rems(0.9375))
             .child(
                 h_flex()
                     .items_stretch()
@@ -359,7 +359,7 @@ mod tests {
         tempfile::TempDir,
         &mut gpui::VisualTestContext,
     ) {
-        cx.update(gpui_kit::init);
+        cx.update(style::init);
         let dir = tempfile::tempdir().unwrap();
         let config = cx.new(|_| ConfigStore::load_from(dir.path().join("config.toml")));
         let live = Tailnet {
@@ -382,7 +382,7 @@ mod tests {
             cx.notify();
         });
         let maximized = size(px(1920.), px(1080.));
-        for (bounds, expected) in [(WINDOW_SIZE, 16.), (maximized, 20.), (WINDOW_SIZE, 16.)] {
+        for (bounds, expected) in [(WINDOW_SIZE, 16.), (maximized, 17.), (WINDOW_SIZE, 16.)] {
             cx.simulate_resize(bounds);
             cx.run_until_parked();
             cx.update(|window, cx| {
