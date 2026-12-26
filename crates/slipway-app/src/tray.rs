@@ -223,33 +223,25 @@ enum TrayVisualState {
 
 impl TrayVisualState {
     fn icons(self) -> Vec<ksni::Icon> {
-        use gpui_kit::{DevicePixels, SvgRenderer, SvgSize, size};
-
-        let [red, green, blue] = match self {
-            Self::Disconnected => [0xa3, 0xac, 0xb9],
-            Self::Connected => [0x18, 0x93, 0x5a],
-            Self::ExitNodeActive => [0x1d, 0x5f, 0xd6],
-            Self::Warning => [0xd9, 0x73, 0x0d],
+        let color = match self {
+            Self::Disconnected => "#A3ACB9",
+            Self::Connected => "#18935A",
+            Self::ExitNodeActive => "#1D5FD6",
+            Self::Warning => "#D9730D",
         };
-        let renderer = SvgRenderer::new(std::sync::Arc::new(gpui_kit::assets::Assets));
-        let mark = renderer
-            .parse_svg(crate::APP_ICON)
-            .expect("embedded Slipway SVG");
-        [32, 22, 16]
+        let sizes = [32, 22, 16];
+        sizes
             .into_iter()
-            .map(|edge| {
-                let side = DevicePixels(edge);
-                let image = renderer
-                    .render_parsed(&mark, SvgSize::ExactSize(size(side, side)))
-                    .expect("rasterize tray mark");
-                // GPUI supplies BGRA. Keep coverage and tint the mask in ksni's network-order ARGB.
+            .zip(crate::icon::small(color, sizes))
+            .map(|(edge, image)| {
+                // Preserve the white stroke when converting GPUI BGRA to ksni network ARGB.
                 let data = image
                     .as_bytes(0)
                     .expect("SVG frame")
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .flat_map(|pixel| [pixel[3], red, green, blue])
+                    .flat_map(|pixel| [pixel[3], pixel[2], pixel[1], pixel[0]])
                     .collect();
                 ksni::Icon {
                     width: edge,
@@ -508,6 +500,15 @@ mod tests {
                 assert!(alpha.clone().any(|&a| a == 255));
                 assert!(alpha.clone().any(|&a| a == 0));
                 assert_ne!(icon.data, base.data);
+                assert!(
+                    icon.data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|&[a, r, g, b]| a == 255 && r > 245 && g > 245 && b > 245),
+                    "the white S disappeared at {}px",
+                    icon.width
+                );
             }
         }
     }

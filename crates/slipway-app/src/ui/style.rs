@@ -147,11 +147,17 @@ pub fn heading(text: impl IntoElement) -> Div {
     div().font_semibold().text_size(px(15.)).child(text)
 }
 
+pub fn faint(cx: &App) -> Hsla {
+    tone(cx.theme().is_dark(), 0x8c96a5, 0x6d7787)
+}
+pub fn warning_soft(cx: &App) -> Hsla {
+    tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713)
+}
 pub fn caption(text: &str, cx: &App) -> Div {
     div()
         .text_size(px(11.))
         .font_semibold()
-        .text_color(tone(cx.theme().is_dark(), 0x8c96a5, 0x6d7787))
+        .text_color(faint(cx))
         .child(text.to_uppercase())
 }
 
@@ -193,7 +199,7 @@ pub fn accent_tag(label: &'static str, cx: &App) -> Tag {
         cx.theme().list_active,
     )
     .xsmall()
-    .rounded(px(6.))
+    .rounded_full()
     .child(label)
 }
 
@@ -203,9 +209,17 @@ pub fn operator_warning(copy: impl IntoElement, cx: &App) -> Div {
         .rounded(px(10.))
         .px_3()
         .py_2()
-        .bg(tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713))
-        .child(dot(false, cx).bg(cx.theme().warning))
-        .child("Read-only · Operator access required")
+        .bg(warning_soft(cx))
+        .child(
+            Icon::new(gpui_kit::assets::IconName::TriangleAlert)
+                .text_color(cx.theme().warning)
+                .size(px(18.)),
+        )
+        .child(
+            div()
+                .font_semibold()
+                .child("Slipway can't change Tailscale settings yet"),
+        )
         .child(info(
             "operator-info",
             "Run the copied command in a terminal to let Slipway change Tailscale settings.",
@@ -228,7 +242,7 @@ pub fn success_soft(cx: &App) -> Hsla {
 }
 
 pub fn warning(cx: &App, id: &'static str, message: &'static str) -> Alert {
-    Alert::warning(id, message).bg(tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713))
+    Alert::warning(id, message).bg(warning_soft(cx))
 }
 
 pub fn error(cx: &App, id: &'static str, message: impl Into<String>) -> Alert {

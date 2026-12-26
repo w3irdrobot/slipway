@@ -7,7 +7,7 @@ mod tailnet_view;
 
 use crate::state::device_name;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::{assets::IconName, div, prelude::FluentBuilder as _, svg};
+use gpui_kit::{assets::IconName, div, img, prelude::FluentBuilder as _};
 use slipway_core::tailscale::BackendState;
 
 use gpui_kit::component::{
@@ -52,8 +52,8 @@ impl ShellTab {
     fn label(self) -> &'static str {
         match self {
             Self::Tailnet => "Tailnet",
-            Self::ExitNodes => "Exit nodes",
-            Self::RotationSettings => "Rotation & settings",
+            Self::ExitNodes => "Exit Nodes",
+            Self::RotationSettings => "Rotation & Settings",
         }
     }
 
@@ -61,7 +61,7 @@ impl ShellTab {
         match self {
             Self::Tailnet => IconName::Network,
             Self::ExitNodes => IconName::Globe,
-            Self::RotationSettings => IconName::Settings,
+            Self::RotationSettings => IconName::RefreshCw,
         }
     }
 }
@@ -122,6 +122,7 @@ pub struct Shell {
     _appearance: Subscription,
     _subscriptions: [Subscription; 2],
     live: Tailnet,
+    marks: [std::sync::Arc<gpui_kit::RenderImage>; 2],
 }
 
 impl Shell {
@@ -163,6 +164,10 @@ impl Shell {
             settings,
             _appearance: appearance,
             live,
+            marks: [
+                crate::icon::small("#1D5FD6", [56])[0].clone(),
+                crate::icon::small("#4B8BF7", [56])[0].clone(),
+            ],
             _subscriptions: subscriptions,
         }
     }
@@ -183,64 +188,66 @@ impl Shell {
                 .iter()
                 .find(|p| Some(&p.id) == state.active_exit_node_id())
         });
-        let line = if connected(state) {
-            match peer {
-                Some(p) => format!(
-                    "Connected · {}",
-                    p.location
-                        .as_ref()
-                        .map(|l| l.city.as_str())
-                        .filter(|city| !city.is_empty())
-                        .unwrap_or_else(|| device_name(p))
-                ),
-                None if state.active_exit_node_id().is_some() => "Connected · Exit node".into(),
-                None => "Direct · no exit node".into(),
+        let detail = if connected(state) {
+            match (peer, state.active_exit_node_id()) {
+                (Some(p), _) => format!("via {}", device_name(p)),
+                (_, Some(id)) => format!("via {id}"),
+                _ => "Direct · no exit node".into(),
             }
+        } else if state.needs_login() {
+            "Sign in to reach your tailnet".into()
+        } else if status(state) == "Disconnected" {
+            "Tailscale is turned off".into()
         } else {
-            status(state).to_owned()
+            snapshot
+                .and_then(|s| s.tailnet_name.clone())
+                .unwrap_or_default()
         };
-        let detail = snapshot.and_then(|s| s.tailnet_name.clone()).or_else(|| {
-            snapshot?
-                .self_node
-                .as_ref()
-                .map(|p| device_name(p).to_owned())
-        });
+        let color = if connected(state) {
+            cx.theme().success
+        } else if state.needs_login() {
+            cx.theme().warning
+        } else {
+            cx.theme().muted_foreground
+        };
         let footer = v_flex()
-            .px_3()
-            .pb_4()
-            .gap_2()
+            .mx(px(12.))
+            .px(px(8.))
+            .py(px(16.))
+            .gap(px(12.))
+            .border_t_1()
+            .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(style::dot(connected(state), cx))
-                    .child(div().truncate().font_semibold().child(line)),
+                    .gap(px(12.))
+                    .child(
+                        style::dot(connected(state), cx).when(state.needs_login(), |d| d.bg(color)),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().font_semibold().text_color(color).child(status(state)))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(detail),
+                            ),
+                    ),
             )
-            .when_some(detail, |col, text| {
-                col.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(cx.theme().muted_foreground)
-                        .truncate()
-                        .child(text),
-                )
-            })
             .child(
                 self.live
                     .connection_button("connection-action", false, cx)
                     .w_full(),
             );
         let brand = h_flex()
-            .p_3()
-            .gap_2()
-            .child(
-                svg()
-                    .data(crate::APP_ICON)
-                    .size(px(32.))
-                    .text_color(cx.theme().primary),
-            )
-            .child(style::title("Slipway"));
+            .p(px(20.))
+            .gap(px(8.))
+            .child(img(self.marks[usize::from(cx.theme().is_dark())].clone()).size(px(28.)))
+            .child(div().font_semibold().text_size(px(17.)).child("Slipway"));
         Sidebar::new("navigation")
-            .w(px(204.))
+            .w(px(208.))
             .flex_none()
             .header(brand)
             .footer(footer)
