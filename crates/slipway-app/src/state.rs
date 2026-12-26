@@ -223,10 +223,15 @@ fn peer_matches_query(peer: &PeerInfo, query: &str) -> bool {
         return true;
     }
 
-    let text_fields = [&peer.hostname, &peer.dns_name, &peer.os];
+    let text_fields = [
+        peer.hostname.as_str(),
+        &peer.dns_name,
+        &peer.os,
+        os_name(peer),
+    ];
     let matches_text = text_fields
         .into_iter()
-        .chain(&peer.tags)
+        .chain(peer.tags.iter().map(String::as_str))
         .any(|field| field.to_lowercase().contains(query));
     if matches_text {
         return true;
@@ -435,6 +440,19 @@ pub(crate) mod tests {
             assert_eq!(filter_tailnet_peers(&peers, query).count(), 1, "{query:?}");
         }
         assert_eq!(filter_tailnet_peers(&peers, "phone").count(), 0);
+    }
+
+    #[test]
+    fn peer_search_accepts_both_displayed_and_reported_os_names() {
+        let mac = PeerInfo {
+            os: "darwin".into(),
+            ..peer()
+        };
+        assert_eq!(os_name(&mac), "macOS");
+        let peers = [mac];
+        for query in ["macOS", "darwin"] {
+            assert_eq!(filter_tailnet_peers(&peers, query).count(), 1, "{query}");
+        }
     }
 
     #[test]

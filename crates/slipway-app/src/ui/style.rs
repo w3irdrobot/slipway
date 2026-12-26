@@ -186,7 +186,12 @@ pub fn heading(text: impl IntoElement) -> Div {
 }
 
 pub fn faint(cx: &App) -> Hsla {
-    tone(cx.theme().is_dark(), 0x697589, 0x8996a9)
+    // Small text must remain legible on both hover and selection fills.
+    if cx.theme().is_dark() {
+        rgb(0x8996a9).into()
+    } else {
+        cx.theme().muted_foreground
+    }
 }
 pub fn warning_soft(cx: &App) -> Hsla {
     tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713)
