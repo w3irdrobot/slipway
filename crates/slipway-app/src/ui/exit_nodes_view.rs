@@ -1,6 +1,9 @@
 //! Virtualized exit node browser and group editor.
 mod model;
-use model::{BrowserRow, BrowserScope, GroupDraft, build_browser_rows, node_subtitle};
+mod rail;
+use model::{
+    BrowserRow, BrowserScope, GroupDraft, LocationChoice, build_browser_rows, node_subtitle,
+};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -9,12 +12,11 @@ use std::time::Duration;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle,
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     label::Label,
-    scroll::{ScrollableElement as _, Scrollbar},
+    scroll::Scrollbar,
     switch::Switch,
     tag::Tag,
     v_flex, v_virtual_list,
@@ -25,22 +27,44 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _, px, size,
 };
 use slipway_core::groups::{ExitNodeGroup, PinnedNode, RuleKind};
-use slipway_core::tailscale::{ExitNodeKind, NodeId, PeerInfo, TailnetSnapshot};
+use slipway_core::tailscale::{NodeId, PeerInfo, TailnetSnapshot};
 
-use super::Tailnet;
+use super::{Tailnet, style};
 use crate::config_store::ConfigStore;
-use crate::state::{
-    Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name, exit_node_label,
-    format_location,
+use crate::state::{Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    IndexPath,
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    tab::{Tab, TabBar},
 };
 
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_secs(2);
-const GROUPS_PANE_WIDTH: Pixels = px(270.);
+const GROUPS_HELP: &str = "Select a group to pin nodes to it. Pinned nodes are always members. Rules add any matching node.";
+const RULES_HELP: &str =
+    "All fields within one rule must match. A node matching any rule is included.";
+const RULE_KINDS: [RuleKind; 3] = [RuleKind::Mullvad, RuleKind::Owned, RuleKind::Any];
+
+impl SelectItem for LocationChoice {
+    type Value = String;
+    fn title(&self) -> gpui_kit::SharedString {
+        if self.code.is_empty() || self.code == self.name {
+            self.name.clone().into()
+        } else {
+            format!("{} ({})", self.name, self.code).into()
+        }
+    }
+    fn value(&self) -> &String {
+        &self.name
+    }
+}
+
+type LocationSelect = SelectState<SearchableVec<LocationChoice>>;
 const SECTION_HEADER_HEIGHT: Pixels = px(32.);
 const LOCATION_HEADER_HEIGHT: Pixels = px(28.);
-const NODE_ROW_HEIGHT: Pixels = px(56.);
 
 struct BrowserRowContext {
+    compact: bool,
     active_id: Option<NodeId>,
     can_switch: bool,
     can_pin: bool,
@@ -48,11 +72,11 @@ struct BrowserRowContext {
 }
 
 impl BrowserRow {
-    fn height(&self) -> Pixels {
+    fn height(&self, compact: bool) -> Pixels {
         match self {
             Self::SectionHeader { .. } => SECTION_HEADER_HEIGHT,
             Self::LocationHeader { .. } => LOCATION_HEADER_HEIGHT,
-            Self::Node { .. } => NODE_ROW_HEIGHT,
+            Self::Node { .. } => style::row_height(compact),
         }
     }
 }
@@ -62,8 +86,11 @@ pub(super) struct ExitNodesView {
     config: Entity<ConfigStore>,
     scope: BrowserScope,
     search: Entity<InputState>,
-    country_filter: Entity<InputState>,
-    city_filter: Entity<InputState>,
+    country_filter: Entity<LocationSelect>,
+    city_filter: Entity<LocationSelect>,
+    locations: [Vec<LocationChoice>; 2],
+    rule_kind: Entity<SelectState<Vec<String>>>,
+    member_scroll: VirtualListScrollHandle,
     browser_scroll: VirtualListScrollHandle,
     selected_group: Option<String>,
     editor: Option<GroupDraft>,
@@ -73,7 +100,7 @@ pub(super) struct ExitNodesView {
     rule_tags: Entity<InputState>,
     copied_operator: bool,
     copy_timer: Option<Task<()>>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 impl ExitNodesView {
@@ -85,10 +112,15 @@ impl ExitNodesView {
     ) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search name, location, tag"));
-        let country_filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Country (e.g. CH)"));
-        let city_filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("City (e.g. Zurich)"));
+        let locations = model::locations(tailnet.state.read(cx).snapshot());
+        let [country_filter, city_filter] = locations.each_ref().map(|choices| {
+            cx.new(|cx| {
+                SelectState::new(SearchableVec::new(choices.clone()), None, window, cx)
+                    .searchable(true)
+            })
+        });
+        let kinds = RULE_KINDS.map(|k| k.label().to_owned()).to_vec();
+        let rule_kind = cx.new(|cx| SelectState::new(kinds, Some(IndexPath::new(0)), window, cx));
         let editor_name = cx.new(|cx| InputState::new(window, cx).placeholder("Group name"));
         let rule_country =
             cx.new(|cx| InputState::new(window, cx).placeholder("Country code (e.g. CH)"));
@@ -104,7 +136,27 @@ impl ExitNodesView {
             .map(|group| group.name.clone());
 
         let subscriptions = [
-            cx.observe(&tailnet.state, |_, _, cx| cx.notify()),
+            cx.observe_in(&tailnet.state, window, |this, state, window, cx| {
+                let locations = model::locations(state.read(cx).snapshot());
+                for ((previous, items), select) in this
+                    .locations
+                    .iter_mut()
+                    .zip(locations)
+                    .zip([&this.country_filter, &this.city_filter])
+                {
+                    if *previous != items {
+                        *previous = items.clone();
+                        select.update(cx, |s, cx| {
+                            let selected = s.selected_value().cloned();
+                            s.set_items(SearchableVec::new(items), window, cx);
+                            if let Some(value) = selected {
+                                s.set_selected_value(&value, window, cx);
+                            }
+                        });
+                    }
+                }
+                cx.notify();
+            }),
             cx.observe(&config, |this, config, cx| {
                 this.sync_selected_group(config.read(cx));
                 cx.notify();
@@ -114,16 +166,27 @@ impl ExitNodesView {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&country_filter, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-            cx.subscribe(&city_filter, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe(
+                &country_filter,
+                |_, _, _: &SelectEvent<SearchableVec<LocationChoice>>, cx| cx.notify(),
+            ),
+            cx.subscribe(
+                &city_filter,
+                |_, _, _: &SelectEvent<SearchableVec<LocationChoice>>, cx| cx.notify(),
+            ),
+            cx.subscribe(
+                &rule_kind,
+                |view, _, event: &SelectEvent<Vec<String>>, cx| {
+                    if let SelectEvent::Confirm(Some(label)) = event
+                        && let Some(kind) =
+                            RULE_KINDS.into_iter().find(|kind| kind.label() == label)
+                        && let Some(draft) = view.editor.as_mut()
+                    {
+                        draft.new_rule_kind = kind;
+                        cx.notify();
+                    }
+                },
+            ),
             cx.subscribe(&editor_name, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -136,6 +199,9 @@ impl ExitNodesView {
             config,
             scope: BrowserScope::All,
             search,
+            locations,
+            rule_kind,
+            member_scroll: VirtualListScrollHandle::new(),
             country_filter,
             city_filter,
             browser_scroll: VirtualListScrollHandle::new(),
@@ -196,6 +262,9 @@ impl ExitNodesView {
     }
 
     fn reset_editor_inputs(&self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.rule_kind.update(cx, |s, cx| {
+            s.set_selected_index(Some(IndexPath::new(0)), window, cx)
+        });
         let name = name.to_owned();
         self.editor_name
             .update(cx, |state, cx| state.set_value(name, window, cx));
@@ -289,23 +358,14 @@ impl ExitNodesView {
         Some((group.name.clone(), ids))
     }
 
-    fn render_quick_actions(
-        &self,
-        state: &TailnetState,
-        store: &ConfigStore,
-        cx: &Context<Self>,
-    ) -> Div {
-        let active_summary = state
-            .snapshot()
-            .and_then(exit_node_label)
-            .unwrap_or_else(|| "Exit node: None".into());
+    fn render_quick_actions(&self, state: &TailnetState) -> Div {
         let has_active_exit = state.active_exit_node_id().is_some();
 
         let actions_clear = self.tailnet.actions.clone();
         let clear_button = Button::new("clear-exit-node")
-            .outline()
+            .ghost()
             .small()
-            .label("None")
+            .label("Clear exit node")
             .tooltip("Clear the active exit node")
             .disabled(!has_active_exit || !state.allows(&Action::ClearExitNode))
             .on_click(move |_, _, _| {
@@ -314,15 +374,24 @@ impl ExitNodesView {
 
         let actions_suggested = self.tailnet.actions.clone();
         let suggested_button = Button::new("use-suggested-exit-node")
-            .outline()
+            .primary()
             .small()
-            .label("Use Suggested")
+            .label("Use suggested")
             .tooltip("Select Tailscale's suggested exit node")
             .disabled(!state.allows(&Action::UseSuggestedExitNode))
             .on_click(move |_, _, _| {
                 let _ = actions_suggested.try_send(Action::UseSuggestedExitNode);
             });
 
+        h_flex()
+            .gap_2()
+            .child(style::title("Exit nodes"))
+            .child(div().flex_1())
+            .child(clear_button)
+            .child(suggested_button)
+    }
+
+    fn browser_footer(&self, state: &TailnetState, store: &ConfigStore, cx: &Context<Self>) -> Div {
         let allow_lan_checked = state
             .allow_lan_access
             .unwrap_or(store.config().allow_lan_access);
@@ -340,25 +409,20 @@ impl ExitNodesView {
 
         v_flex()
             .gap_2()
-            .pb_2()
-            .border_b_1()
+            .pt_2()
+            .border_t_1()
             .border_color(cx.theme().border)
+            .child(h_flex().gap_1().child(lan_switch).child(style::info(
+                "lan-help",
+                "Allow access to devices on your local network while routing through an exit node.",
+                cx,
+            )))
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(div().font_semibold().truncate().child(active_summary))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(clear_button)
-                            .child(suggested_button)
-                            .child(lan_switch),
-                    ),
+                Button::new("reload-config")
+                    .small()
+                    .ghost()
+                    .label("Reload config")
+                    .on_click(cx.listener(|view, _, _, cx| view.reload_config(cx))),
             )
     }
 
@@ -366,13 +430,13 @@ impl ExitNodesView {
         let label = if self.copied_operator {
             "Copied"
         } else {
-            "Copy command"
+            "Copy operator setup command"
         };
         let copy_button = Button::new("exit-copy-operator")
             .outline()
             .small()
             .label(label)
-            .tooltip("Copy operator setup command")
+            .tooltip(OPERATOR_SETUP_COMMAND)
             .on_click(cx.listener(|view, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(OPERATOR_SETUP_COMMAND.into()));
                 view.copied_operator = true;
@@ -387,530 +451,7 @@ impl ExitNodesView {
                 cx.notify();
             }));
 
-        v_flex()
-            .gap_2()
-            .child(Alert::warning(
-                "exit-operator-required",
-                "Read-only. Run this command in a terminal to let Slipway change Tailscale settings.",
-            ))
-            .child(
-                h_flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_sm()
-                            .child(OPERATOR_SETUP_COMMAND),
-                    )
-                    .child(copy_button),
-            )
-    }
-
-    fn render_config_error_banner(&self, message: &str, cx: &Context<Self>) -> Div {
-        let reload_button = Button::new("reload-config")
-            .outline()
-            .small()
-            .label("Reload config")
-            .on_click(cx.listener(|view, _, _, cx| view.reload_config(cx)));
-
-        v_flex()
-            .gap_2()
-            .child(Alert::error(
-                "config-load-error",
-                format!(
-                    "Config could not be loaded (saving is paused so your file is not overwritten): {message}"
-                ),
-            ))
-            .child(h_flex().child(reload_button))
-    }
-
-    fn render_groups_pane(
-        &self,
-        state: &TailnetState,
-        store: &ConfigStore,
-        snapshot: Option<&TailnetSnapshot>,
-        cx: &Context<Self>,
-    ) -> Div {
-        let can_save = store.can_save();
-        let header = h_flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(div().font_semibold().child("Groups"))
-            .when(self.editor.is_none(), |header| {
-                header.child(
-                    Button::new("new-group")
-                        .outline()
-                        .small()
-                        .label("+ New")
-                        .disabled(!can_save)
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.start_new_group(window, cx);
-                        })),
-                )
-            });
-
-        let body = if let Some(draft) = self.editor.as_ref() {
-            self.render_group_editor(draft, snapshot, cx)
-                .into_any_element()
-        } else {
-            self.render_groups_browser(state, store, snapshot, cx)
-                .into_any_element()
-        };
-
-        v_flex()
-            .w(GROUPS_PANE_WIDTH)
-            .flex_shrink_0()
-            .min_h_0()
-            .gap_2()
-            .pr_2()
-            .border_r_1()
-            .border_color(cx.theme().border)
-            .child(header)
-            .child(
-                v_flex()
-                    .id("groups-pane-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .gap_2()
-                    .child(body)
-                    .overflow_y_scrollbar(),
-            )
-    }
-
-    fn render_groups_browser(
-        &self,
-        state: &TailnetState,
-        store: &ConfigStore,
-        snapshot: Option<&TailnetSnapshot>,
-        cx: &Context<Self>,
-    ) -> Div {
-        let groups = &store.config().exit_node_groups;
-        if groups.is_empty() {
-            return v_flex().child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        "No groups yet. Create a group to combine pinned nodes and dynamic rules.",
-                    ),
-            );
-        }
-
-        let mut container = v_flex().gap_2();
-        for (index, group) in groups.iter().enumerate() {
-            let is_selected = self
-                .selected_group
-                .as_deref()
-                .is_some_and(|name| name.eq_ignore_ascii_case(&group.name));
-            let resolved = snapshot.map(|snap| group.resolve(snap));
-            let count_text = match &resolved {
-                Some(res) => format!("{}/{}", res.online.len(), res.total_candidates()),
-                None => format!("{} pinned", group.pinned.len()),
-            };
-            let missing_count = resolved.as_ref().map_or(0, |res| res.missing_pinned.len());
-
-            let select_name = group.name.clone();
-            let select_button = Button::new(("select-group", index))
-                .outline()
-                .small()
-                .w_full()
-                .label(format!("{}  ({count_text})", group.name))
-                .when(is_selected, |btn| btn.primary())
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.selected_group = Some(select_name.clone());
-                    cx.notify();
-                }));
-
-            container = container.child(v_flex().gap_1().child(select_button).when(
-                missing_count > 0,
-                |row| {
-                    row.child(
-                        Tag::warning()
-                            .small()
-                            .child(format!("{missing_count} missing pinned")),
-                    )
-                },
-            ));
-        }
-
-        if let Some(selected_name) = self.selected_group.as_deref()
-            && let Some(group) = groups
-                .iter()
-                .find(|group| group.name.eq_ignore_ascii_case(selected_name))
-        {
-            container = container
-                .child(self.render_selected_group_detail(group, state, store, snapshot, cx));
-        }
-
-        container
-    }
-
-    fn render_selected_group_detail(
-        &self,
-        group: &ExitNodeGroup,
-        state: &TailnetState,
-        store: &ConfigStore,
-        snapshot: Option<&TailnetSnapshot>,
-        cx: &Context<Self>,
-    ) -> Div {
-        let can_save = store.can_save();
-        let edit_group = group.clone();
-        let delete_name = group.name.clone();
-        let active_id = state.active_exit_node_id();
-        let can_switch = state.allows_exit_node_switch();
-
-        let header = h_flex()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .child(div().font_semibold().truncate().child(group.name.clone()))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("edit-selected-group")
-                            .outline()
-                            .xsmall()
-                            .label("Edit")
-                            .disabled(!can_save)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.start_edit_group(&edit_group, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("delete-selected-group")
-                            .danger()
-                            .xsmall()
-                            .label("Delete")
-                            .disabled(!can_save)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.delete_group(&delete_name, cx);
-                            })),
-                    ),
-            );
-
-        let mut detail = v_flex()
-            .mt_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .gap_2()
-            .child(header);
-
-        if !group.rules.is_empty() {
-            let rules_row = h_flex().flex_wrap().gap_1().children(
-                group
-                    .rules
-                    .iter()
-                    .map(|rule| Tag::secondary().small().child(rule.summary())),
-            );
-            detail = detail.child(rules_row);
-        }
-
-        let Some(snapshot) = snapshot else {
-            return detail.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Waiting for Tailscale status to resolve group nodes."),
-            );
-        };
-
-        let resolved = group.resolve(snapshot);
-        if resolved.online.is_empty()
-            && resolved.offline.is_empty()
-            && resolved.missing_pinned.is_empty()
-        {
-            return detail.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("No exit nodes match this group."),
-            );
-        }
-
-        for (index, peer) in resolved.online.iter().enumerate() {
-            let is_active = active_id == Some(&peer.id);
-            let node_id = peer.id.clone();
-            let actions = self.tailnet.actions.clone();
-            let button = Button::new(("group-online-use", index))
-                .xsmall()
-                .when(is_active, |btn| btn.primary().label("Active"))
-                .when(!is_active, |btn| btn.outline().label("Use"))
-                .disabled(is_active || !can_switch)
-                .on_click(move |_, _, _| {
-                    let _ = actions.try_send(Action::SetExitNode(node_id.clone()));
-                });
-
-            let subtitle = peer.location.as_ref().and_then(format_location);
-            detail = detail.child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .py_1()
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .truncate()
-                                    .child(device_name(peer).to_owned()),
-                            )
-                            .when_some(subtitle, |col, loc| {
-                                col.child(
-                                    div()
-                                        .text_xs()
-                                        .truncate()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(loc),
-                                )
-                            }),
-                    )
-                    .child(button),
-            );
-        }
-
-        for peer in &resolved.offline {
-            detail = detail.child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .py_1()
-                    .opacity(0.6)
-                    .child(
-                        div()
-                            .text_sm()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(device_name(peer).to_owned()),
-                    )
-                    .child(Tag::secondary().small().child("Offline")),
-            );
-        }
-
-        for (index, pin) in resolved.missing_pinned.iter().enumerate() {
-            let display_name = if pin.last_known_name.is_empty() {
-                pin.node_id.as_str()
-            } else {
-                pin.last_known_name.as_str()
-            };
-            let group_name = group.name.clone();
-            let missing_id = pin.node_id.clone();
-
-            detail = detail.child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .py_1()
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .child(div().text_sm().truncate().child(display_name.to_owned()))
-                            .child(Tag::warning().small().child("Missing pin")),
-                    )
-                    .child(
-                        Button::new(("remove-missing-pin", index))
-                            .outline()
-                            .xsmall()
-                            .label("Remove")
-                            .disabled(!can_save)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.remove_pin(&group_name, &missing_id, cx);
-                            })),
-                    ),
-            );
-        }
-
-        detail
-    }
-
-    fn render_group_editor(
-        &self,
-        draft: &GroupDraft,
-        snapshot: Option<&TailnetSnapshot>,
-        cx: &Context<Self>,
-    ) -> Div {
-        let title = if draft.original_name.is_some() {
-            "Edit group"
-        } else {
-            "New group"
-        };
-
-        let preview = snapshot.map(|snap| {
-            let draft_name = self.editor_name.read(cx).value();
-            let resolved = draft.to_group(&draft_name).resolve(snap);
-            format!(
-                "Matches {} online · {} offline",
-                resolved.online.len(),
-                resolved.offline.len()
-            )
-        });
-
-        let kind_buttons = h_flex().gap_1().children(
-            [RuleKind::Mullvad, RuleKind::Owned, RuleKind::Any]
-                .into_iter()
-                .enumerate()
-                .map(|(index, kind)| {
-                    let active = draft.new_rule_kind == kind;
-                    Button::new(("rule-kind", index))
-                        .xsmall()
-                        .label(kind.label())
-                        .when(active, |btn| btn.primary())
-                        .when(!active, |btn| btn.outline())
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(draft) = view.editor.as_mut() {
-                                draft.new_rule_kind = kind;
-                                cx.notify();
-                            }
-                        }))
-                }),
-        );
-
-        let add_rule_button = Button::new("add-rule")
-            .outline()
-            .small()
-            .label("Add rule")
-            .on_click(cx.listener(|view, _, window, cx| {
-                let country = view.rule_country.read(cx).value().to_string();
-                let city = view.rule_city.read(cx).value().to_string();
-                let tags = view.rule_tags.read(cx).value().to_string();
-                if let Some(draft) = view.editor.as_mut() {
-                    draft.add_rule(&country, &city, &tags);
-                }
-                view.clear_rule_inputs(window, cx);
-                cx.notify();
-            }));
-
-        let mut pinned_section = v_flex()
-            .gap_1()
-            .child(div().text_sm().font_semibold().child("Pinned nodes"));
-        if draft.pinned.is_empty() {
-            pinned_section = pinned_section.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Click Pin on any exit node on the right to pin it here."),
-            );
-        } else {
-            for (index, pin) in draft.pinned.iter().enumerate() {
-                let label = if pin.last_known_name.is_empty() {
-                    pin.node_id.as_str()
-                } else {
-                    pin.last_known_name.as_str()
-                };
-                let remove_id = pin.node_id.clone();
-                pinned_section = pinned_section.child(
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_1()
-                        .child(div().text_sm().truncate().child(label.to_owned()))
-                        .child(
-                            Button::new(("draft-remove-pin", index))
-                                .outline()
-                                .xsmall()
-                                .label("Remove")
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if let Some(draft) = view.editor.as_mut() {
-                                        draft.pinned.retain(|entry| entry.node_id != remove_id);
-                                        cx.notify();
-                                    }
-                                })),
-                        ),
-                );
-            }
-        }
-
-        let mut rules_section = v_flex()
-            .gap_1()
-            .child(div().text_sm().font_semibold().child("Dynamic rules"));
-        for (index, rule) in draft.rules.iter().enumerate() {
-            rules_section = rules_section.child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .child(div().text_xs().truncate().child(rule.summary()))
-                    .child(
-                        Button::new(("draft-remove-rule", index))
-                            .outline()
-                            .xsmall()
-                            .label("Remove")
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(draft) = view.editor.as_mut() {
-                                    if index < draft.rules.len() {
-                                        draft.rules.remove(index);
-                                    }
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            );
-        }
-
-        let save_cancel = h_flex()
-            .gap_2()
-            .pt_1()
-            .child(
-                Button::new("save-group")
-                    .primary()
-                    .small()
-                    .label("Save")
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.save_editor(cx);
-                    })),
-            )
-            .child(
-                Button::new("cancel-group")
-                    .outline()
-                    .small()
-                    .label("Cancel")
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.editor = None;
-                        cx.notify();
-                    })),
-            );
-
-        v_flex()
-            .gap_2()
-            .child(div().text_sm().font_semibold().child(title))
-            .child(Input::new(&self.editor_name).small())
-            .when_some(draft.error.as_ref(), |col, message| {
-                col.child(Alert::error("group-editor-error", message.clone()))
-            })
-            .when_some(preview, |col, summary| {
-                col.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(summary),
-                )
-            })
-            .child(pinned_section)
-            .child(rules_section)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(div().text_xs().font_semibold().child("Add dynamic rule"))
-                    .child(kind_buttons)
-                    .child(Input::new(&self.rule_country).small())
-                    .child(Input::new(&self.rule_city).small())
-                    .child(Input::new(&self.rule_tags).small())
-                    .child(add_rule_button),
-            )
-            .child(save_cancel)
+        style::operator_warning(copy_button, cx)
     }
 
     fn render_browser_pane(
@@ -920,67 +461,77 @@ impl ExitNodesView {
         snapshot: Option<&TailnetSnapshot>,
         cx: &Context<Self>,
     ) -> Div {
-        let (own_total, mullvad_total) = snapshot.map_or((0, 0), count_exit_nodes);
         let pin_target = self.active_pin_target(store);
-        let pin_hint = match &pin_target {
-            Some((name, _)) => format!("Pinning to: {name}"),
-            None => "Create a group to pin nodes".into(),
-        };
-
-        let scope_buttons = h_flex().gap_1().children(
-            [
-                (BrowserScope::All, "All".to_string()),
-                (BrowserScope::Own, format!("Own ({own_total})")),
-                (BrowserScope::Mullvad, format!("Mullvad ({mullvad_total})")),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, (scope, label))| {
-                let active = self.scope == scope;
-                Button::new(("browser-scope", index))
-                    .xsmall()
-                    .label(label)
-                    .when(active, |btn| btn.primary())
-                    .when(!active, |btn| btn.outline())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.scope = scope;
-                        cx.notify();
-                    }))
-            }),
-        );
-
-        let header = h_flex()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap_2()
-            .child(div().font_semibold().child("Available Exit Nodes"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(pin_hint),
-            );
-
+        let compact = store.config().compact_lists;
+        let scopes = [BrowserScope::All, BrowserScope::Own, BrowserScope::Mullvad];
+        let scope = TabBar::new("scope")
+            .segmented()
+            .small()
+            .children(["All", "Own", "Mullvad"].map(|label| Tab::new().label(label)))
+            .selected_index(
+                scopes
+                    .iter()
+                    .position(|item| *item == self.scope)
+                    .unwrap_or_default(),
+            )
+            .on_click(cx.listener(move |view, index: &usize, _, cx| {
+                view.scope = scopes[*index];
+                cx.notify();
+            }));
         let filters = v_flex()
             .gap_2()
-            .child(scope_buttons)
-            .child(Input::new(&self.search).small().cleanable(true))
+            .p_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(200.)).child(scope))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            style::input(&self.search, cx)
+                                .prefix(IconName::Search)
+                                .small()
+                                .cleanable(true),
+                        ),
+                    ),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.country_filter).small().cleanable(true)),
+                        div().flex_1().child(
+                            Select::new(&self.country_filter)
+                                .placeholder("Country")
+                                .small()
+                                .cleanable(true),
+                        ),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.city_filter).small().cleanable(true)),
+                        div().flex_1().child(
+                            Select::new(&self.city_filter)
+                                .placeholder("City")
+                                .small()
+                                .cleanable(true),
+                        ),
                     ),
-            );
-
+            )
+            .when(self.editor.is_some(), |col| {
+                let name = self.editor_name.read(cx).value();
+                let label = if name.trim().is_empty() {
+                    "New group"
+                } else {
+                    name.trim()
+                };
+                col.child(
+                    h_flex()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .bg(cx.theme().list_active)
+                        .child(div().truncate().child(format!("Pinning to {label}")))
+                        .child(style::info("pin-target", GROUPS_HELP, cx)),
+                )
+            });
         let list_area = match snapshot {
             None => v_flex()
                 .flex_1()
@@ -990,14 +541,22 @@ impl ExitNodesView {
                 .into_any_element(),
             Some(snapshot) => {
                 let query = self.search.read(cx).value();
-                let country = self.country_filter.read(cx).value();
-                let city = self.city_filter.read(cx).value();
+                let country = self
+                    .country_filter
+                    .read(cx)
+                    .selected_value()
+                    .map_or("", String::as_str);
+                let city = self
+                    .city_filter
+                    .read(cx)
+                    .selected_value()
+                    .map_or("", String::as_str);
                 let rows = Rc::new(build_browser_rows(
                     &snapshot.peers,
                     self.scope,
                     &query,
-                    &country,
-                    &city,
+                    country,
+                    city,
                 ));
 
                 if rows.is_empty() {
@@ -1015,10 +574,11 @@ impl ExitNodesView {
                 } else {
                     let item_sizes = Rc::new(
                         rows.iter()
-                            .map(|row| size(px(0.), row.height()))
+                            .map(|row| size(px(0.), row.height(compact)))
                             .collect::<Vec<Size<Pixels>>>(),
                     );
                     let row_ctx = BrowserRowContext {
+                        compact,
                         active_id: state.active_exit_node_id().cloned(),
                         can_switch: state.allows_exit_node_switch(),
                         can_pin: pin_target.is_some()
@@ -1054,12 +614,10 @@ impl ExitNodesView {
             }
         };
 
-        v_flex()
+        style::card(cx)
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .gap_2()
-            .child(header)
             .child(filters)
             .child(list_area)
     }
@@ -1078,7 +636,7 @@ impl ExitNodesView {
                 .items_center()
                 .justify_between()
                 .px_2()
-                .bg(cx.theme().secondary)
+                .bg(cx.theme().sidebar)
                 .child(div().text_sm().font_semibold().child(title.clone()))
                 .child(
                     div()
@@ -1114,7 +672,16 @@ impl ExitNodesView {
                 let is_active = row_ctx.active_id.as_ref() == Some(&peer.id);
                 let is_pinned = row_ctx.pinned_ids.contains(&peer.id);
                 let name = device_name(peer).to_owned();
-                let subtitle = node_subtitle(peer);
+                let subtitle = node_subtitle(peer).filter(|_| !row_ctx.compact);
+                let membership = self.editor.as_ref().and_then(|draft| {
+                    if is_pinned {
+                        Some("Pinned")
+                    } else if draft.rules.iter().any(|rule| rule.matches(peer)) {
+                        Some("Rule")
+                    } else {
+                        None
+                    }
+                });
 
                 let actions = self.tailnet.actions.clone();
                 let node_id = peer.id.clone();
@@ -1130,8 +697,16 @@ impl ExitNodesView {
                 let pin_peer = peer.as_ref().clone();
                 let pin_button = Button::new(("browser-pin", index))
                     .xsmall()
-                    .when(is_pinned, |btn| btn.primary().label("Pinned"))
-                    .when(!is_pinned, |btn| btn.outline().label("Pin"))
+                    .icon(IconName::Pin)
+                    .tooltip(if is_pinned {
+                        "Unpin from group"
+                    } else if row_ctx.can_pin {
+                        "Pin to group"
+                    } else {
+                        "Create a group to pin nodes"
+                    })
+                    .when(is_pinned, |btn| btn.primary())
+                    .when(!is_pinned, |btn| btn.ghost())
                     .disabled(!row_ctx.can_pin)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.toggle_pin_for_peer(&pin_peer, cx);
@@ -1139,7 +714,9 @@ impl ExitNodesView {
 
                 h_flex()
                     .w_full()
-                    .h(NODE_ROW_HEIGHT)
+                    .h(style::row_height(row_ctx.compact))
+                    .when(is_active, |r| r.bg(cx.theme().list_active))
+                    .when(!is_active, |r| r.hover(|r| r.bg(cx.theme().list_hover)))
                     .items_center()
                     .justify_between()
                     .gap_2()
@@ -1147,6 +724,7 @@ impl ExitNodesView {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .when(!peer.online, |row| row.opacity(0.6))
+                    .child(style::dot(peer.online, cx))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -1156,7 +734,16 @@ impl ExitNodesView {
                                 h_flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(div().text_sm().font_semibold().truncate().child(name))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_semibold()
+                                            .truncate()
+                                            .child(name),
+                                    )
+                                    .when_some(membership, |line, label| {
+                                        line.child(style::accent_tag(label, cx))
+                                    })
                                     .when(peer.is_sharee_node, |line| {
                                         line.child(Tag::secondary().small().child("Shared"))
                                     })
@@ -1197,27 +784,33 @@ impl Render for ExitNodesView {
             .size_full()
             .p_4()
             .gap_3()
-            .child(self.render_quick_actions(state, store, cx))
+            .child(self.render_quick_actions(state))
             .when(state.daemon == Daemon::Unavailable, |view| {
-                view.child(Alert::warning(
+                view.child(style::warning(
+                    cx,
                     "exit-daemon-unavailable",
-                    "Slipway can’t reach tailscaled. Check that the service is running. Slipway will retry automatically.",
+                    style::DAEMON_UNAVAILABLE,
                 ))
             })
             .when(state.operator_required, |view| {
                 view.child(self.render_operator_banner(cx))
             })
             .when_some(store.load_error(), |view, message| {
-                view.child(self.render_config_error_banner(message, cx))
+                view.child(style::error(
+                    cx,
+                    "config-load-error",
+                    format!("Cannot load config. Saving is paused. {message}"),
+                ))
             })
             .when_some(store.save_error(), |view, message| {
-                view.child(Alert::error(
+                view.child(style::error(
+                    cx,
                     "config-save-error",
                     format!("Could not save config: {message}"),
                 ))
             })
             .when_some(state.problem, |view, problem| {
-                view.child(Alert::error("exit-tailscale-problem", problem))
+                view.child(style::error(cx, "exit-tailscale-problem", problem))
             })
             .child(
                 // `h_flex` centers its children on the cross axis, so the panes
@@ -1228,217 +821,11 @@ impl Render for ExitNodesView {
                     .min_h_0()
                     .items_stretch()
                     .gap_3()
-                    .child(self.render_groups_pane(state, store, snapshot, cx))
-                    .child(self.render_browser_pane(state, store, snapshot, cx)),
+                    .child(self.render_browser_pane(state, store, snapshot, cx))
+                    .child(self.render_groups_pane(state, store, snapshot, cx)),
             )
     }
 }
 
-fn count_exit_nodes(snapshot: &TailnetSnapshot) -> (usize, usize) {
-    let mut own = 0;
-    let mut mullvad = 0;
-    for peer in &snapshot.peers {
-        if !peer.is_exit_node_option {
-            continue;
-        }
-        match peer.exit_node_kind {
-            ExitNodeKind::Owned if peer.is_sharee_node => (),
-            ExitNodeKind::Owned => own += 1,
-            ExitNodeKind::Mullvad => mullvad += 1,
-        }
-    }
-    (own, mullvad)
-}
-
 #[cfg(test)]
-mod tests {
-    use super::model::tests::own_exit;
-    mod layout {
-        use gpui::{Entity, TestAppContext, VisualTestContext, px};
-        use slipway_core::tailscale::BackendState;
-
-        use super::super::*;
-        use crate::state::{Daemon, TailnetState, tests};
-
-        /// Opens a window whose tailnet state holds one exit node, so the
-        /// browser has a row to lay out.
-        fn window_with_exit_nodes(
-            cx: &mut TestAppContext,
-        ) -> (Entity<ExitNodesView>, &mut VisualTestContext) {
-            cx.update(gpui_kit::init);
-            let mut snapshot = tests::snapshot(BackendState::Running);
-            snapshot.peers = vec![tests::owned_exit_node()];
-            let tailnet = Tailnet {
-                state: cx.new(|_| TailnetState {
-                    daemon: Daemon::Ready(snapshot.into()),
-                    ..TailnetState::default()
-                }),
-                actions: async_channel::unbounded().0,
-            };
-            let dir = tempfile::tempdir().unwrap();
-            let config = cx.new(|_| ConfigStore::load_from(dir.path().join("config.toml")));
-            cx.add_window_view(|window, cx| ExitNodesView::new(tailnet, config, window, cx))
-        }
-
-        #[gpui::test]
-        fn the_browser_list_fills_the_pane_below_the_filters(cx: &mut TestAppContext) {
-            let (view, cx) = window_with_exit_nodes(cx);
-
-            // The scroll handle records the list's viewport from the last
-            // drawn frame, so it shows the height the list really got.
-            let list = view.read_with(cx, |view, _| view.browser_scroll.bounds());
-            assert!(
-                list.size.height > px(0.),
-                "the exit-node list collapsed to zero height: {list:?}"
-            );
-
-            // Filling the pane also means reaching the bottom of the window:
-            // a centered, content-height pane stops short of it.
-            let window = cx.update(|window, _| window.bounds());
-            let padding = px(24.);
-            assert!(
-                list.bottom() <= window.bottom() && list.bottom() >= window.bottom() - padding,
-                "the exit-node list does not reach the bottom of the window: \
-                 list {list:?}, window {window:?}"
-            );
-        }
-    }
-
-    mod config_observers {
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        use gpui::{TestAppContext, VisualTestContext};
-
-        use super::super::*;
-        use super::own_exit;
-        use crate::state::TailnetState;
-
-        struct Fixture<'a> {
-            view: Entity<ExitNodesView>,
-            config: Entity<ConfigStore>,
-            notifications: Rc<Cell<usize>>,
-            cx: &'a mut VisualTestContext,
-            _dir: tempfile::TempDir,
-        }
-
-        impl Fixture<'_> {
-            /// Applies `change` to the view and returns how many times config
-            /// observers fired because of it.
-            fn notifications_from(
-                &mut self,
-                change: impl FnOnce(&mut ExitNodesView, &mut Context<ExitNodesView>),
-            ) -> usize {
-                let before = self.notifications.get();
-                self.view.update(self.cx, change);
-                self.cx.run_until_parked();
-                self.notifications.get() - before
-            }
-
-            fn selected_group(&mut self) -> Option<String> {
-                self.view
-                    .read_with(self.cx, |view, _| view.selected_group.clone())
-            }
-        }
-
-        fn group(name: &str, pinned: &[&str]) -> ExitNodeGroup {
-            ExitNodeGroup {
-                name: name.into(),
-                pinned: pinned
-                    .iter()
-                    .map(|id| PinnedNode::new(NodeId::new(*id), *id))
-                    .collect(),
-                rules: Vec::new(),
-            }
-        }
-
-        fn fixture<'a>(cx: &'a mut TestAppContext, groups: &[ExitNodeGroup]) -> Fixture<'a> {
-            cx.update(gpui_kit::init);
-            let dir = tempfile::tempdir().unwrap();
-            let mut store = ConfigStore::load_from(dir.path().join("config.toml"));
-            for group in groups {
-                store.save_group(None, group.clone()).unwrap();
-            }
-            let config = cx.new(|_| store);
-            let tailnet = Tailnet {
-                state: cx.new(|_| TailnetState::default()),
-                actions: async_channel::unbounded().0,
-            };
-
-            let notifications = Rc::new(Cell::new(0));
-            let counter = notifications.clone();
-            cx.update(|cx| {
-                cx.observe(&config, move |_, _| counter.set(counter.get() + 1))
-                    .detach();
-            });
-
-            let view_config = config.clone();
-            let (view, cx) = cx
-                .add_window_view(|window, cx| ExitNodesView::new(tailnet, view_config, window, cx));
-            Fixture {
-                view,
-                config,
-                notifications,
-                cx,
-                _dir: dir,
-            }
-        }
-
-        #[gpui::test]
-        fn pinning_and_unpinning_notify_config_observers(cx: &mut TestAppContext) {
-            let mut fixture = fixture(cx, &[group("Home", &[])]);
-            let exit = own_exit("exit", "exit", true, false);
-
-            let pin = fixture.notifications_from(|view, cx| view.toggle_pin_for_peer(&exit, cx));
-            assert_eq!(pin, 1);
-            let unpin = fixture.notifications_from(|view, cx| view.toggle_pin_for_peer(&exit, cx));
-            assert_eq!(unpin, 1);
-        }
-
-        #[gpui::test]
-        fn saving_a_group_notifies_config_observers(cx: &mut TestAppContext) {
-            let mut fixture = fixture(cx, &[]);
-            fixture.view.update(fixture.cx, |view, _| {
-                view.editor = Some(GroupDraft::new_empty());
-            });
-            fixture.view.update_in(fixture.cx, |view, window, cx| {
-                view.reset_editor_inputs("Travel", window, cx);
-            });
-
-            let saved = fixture.notifications_from(|view, cx| view.save_editor(cx));
-            assert_eq!(saved, 1);
-            assert_eq!(fixture.selected_group().as_deref(), Some("Travel"));
-        }
-
-        #[gpui::test]
-        fn removing_a_missing_pin_notifies_config_observers(cx: &mut TestAppContext) {
-            let mut fixture = fixture(cx, &[group("Home", &["gone"])]);
-
-            let removed = fixture
-                .notifications_from(|view, cx| view.remove_pin("Home", &NodeId::new("gone"), cx));
-            assert_eq!(removed, 1);
-        }
-
-        #[gpui::test]
-        fn reloading_the_config_notifies_config_observers(cx: &mut TestAppContext) {
-            let mut fixture = fixture(cx, &[]);
-
-            let reloaded = fixture.notifications_from(|view, cx| view.reload_config(cx));
-            assert_eq!(reloaded, 1);
-        }
-
-        #[gpui::test]
-        fn deleting_the_selected_group_selects_another(cx: &mut TestAppContext) {
-            let mut fixture = fixture(cx, &[group("Home", &[]), group("Travel", &[])]);
-            assert_eq!(fixture.selected_group().as_deref(), Some("Home"));
-
-            let deleted = fixture.notifications_from(|view, cx| view.delete_group("Home", cx));
-            assert_eq!(deleted, 1);
-            assert_eq!(fixture.selected_group().as_deref(), Some("Travel"));
-            let remaining = fixture
-                .config
-                .read_with(fixture.cx, |store, _| store.config().exit_node_groups.len());
-            assert_eq!(remaining, 1);
-        }
-    }
-}
+mod tests;

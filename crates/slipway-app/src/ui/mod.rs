@@ -320,3 +320,47 @@ pub fn activate_main_window(cx: &mut App) {
             .ok();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{Daemon, tests::snapshot};
+    use gpui::TestAppContext;
+    use slipway_core::config::Appearance;
+
+    #[gpui::test]
+    fn shell_tracks_config_across_views(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let config = cx.new(|_| ConfigStore::load_from(dir.path().join("config.toml")));
+        let live = Tailnet {
+            state: cx.new(|_| TailnetState {
+                daemon: Daemon::Ready(snapshot(BackendState::Running).into()),
+                ..Default::default()
+            }),
+            actions: async_channel::unbounded().0,
+        };
+        let (shell, cx) =
+            cx.add_window_view(|window, cx| Shell::new(live, config.clone(), window, cx));
+        for (tab, theme, accent) in [
+            (ShellTab::RotationSettings, Appearance::Dark, 0x4b8bf7),
+            (ShellTab::ExitNodes, Appearance::Light, 0x1d5fd6),
+        ] {
+            shell.update(cx, |shell, cx| {
+                shell.tab = tab;
+                cx.notify();
+            });
+            config.update(cx, |store, cx| {
+                store.edit_settings(|s| s.theme = theme).unwrap();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert_eq!(
+                    cx.theme().primary,
+                    gpui_kit::Hsla::from(gpui_kit::rgb(accent))
+                )
+            });
+        }
+    }
+}

@@ -5,10 +5,9 @@ use std::time::Duration;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, VirtualListScrollHandle,
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     scroll::Scrollbar,
     v_flex, v_virtual_list,
 };
@@ -135,7 +134,15 @@ impl TailnetView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(style::dot(super::connected(state), cx).size(px(12.)))
+                    .child(
+                        div()
+                            .p_1()
+                            .rounded_full()
+                            .when(super::connected(state), |ring| {
+                                ring.bg(style::success_soft(cx))
+                            })
+                            .child(style::dot(super::connected(state), cx).size(px(12.))),
+                    )
                     .child(
                         div()
                             .font_semibold()
@@ -353,35 +360,68 @@ impl TailnetView {
 impl Render for TailnetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.tailnet.state.read(cx);
-        v_flex()
+        let mut pane = v_flex()
             .size_full()
             .p_4()
             .gap_3()
-            .child(style::title("Tailnet")).when(!state.needs_login(),|pane|pane.child(self.header(state,cx)))
-            .when(state.daemon == Daemon::Unavailable, |view| {
-                view.child(Alert::warning(
-                    "daemon-unavailable",
-                    "Slipway can’t reach tailscaled. Check that the service is running. Slipway will retry automatically.",
-                ))
-            })
-            .when(state.snapshot().is_some() && state.want_running.is_none() && !state.operator_required, |view| {
-                view.child(Alert::warning("prefs-unavailable", "Could not read Tailscale preferences. Slipway will retry automatically."))
-            })
-            .when(state.operator_required, |view| view.child(self.operator_banner(cx)))
-            .when_some(state.problem, |view, problem| {
-                view.child(Alert::error("tailscale-problem", problem))
-            })
-            .when(state.needs_login(), |view| {
-                view.child(v_flex().flex_1().justify_center().items_center().gap_4()
-                    .child(gpui_kit::svg().data(crate::APP_ICON).size(px(56.)).text_color(cx.theme().primary))
+            .child(style::title("Tailnet"));
+        if !state.needs_login() {
+            pane = pane.child(self.header(state, cx));
+        }
+        if state.daemon == Daemon::Unavailable {
+            pane = pane.child(style::warning(
+                cx,
+                "daemon-unavailable",
+                style::DAEMON_UNAVAILABLE,
+            ));
+        }
+        if state.snapshot().is_some() && state.want_running.is_none() && !state.operator_required {
+            pane = pane.child(style::warning(
+                cx,
+                "prefs-unavailable",
+                "Could not read Tailscale preferences. Slipway will retry automatically.",
+            ));
+        }
+        if state.operator_required {
+            pane = pane.child(self.operator_banner(cx));
+        }
+        if let Some(problem) = state.problem {
+            pane = pane.child(style::error(cx, "tailscale-problem", problem));
+        }
+        if state.needs_login() {
+            return pane.child(
+                v_flex()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        gpui_kit::svg()
+                            .data(crate::APP_ICON)
+                            .size(px(56.))
+                            .text_color(cx.theme().primary),
+                    )
                     .child(style::title("You’re signed out of Tailscale"))
-                    .child(self.tailnet.connection_button("sign-in-browser",true,cx)))
-            })
-            .when_some(state.snapshot().filter(|_|!state.needs_login()), |view,snapshot|{
-                view.child(style::card(cx).flex_1().min_h_0()
-                    .child(h_flex().p_3().justify_between().child(style::heading("My devices"))
-                        .child(div().w(px(240.)).child(Input::new(&self.search).small().prefix(IconName::Search).cleanable(true))))
-                    .child(self.peer_list(snapshot,cx)))
-            })
+                    .child(self.tailnet.connection_button("sign-in-browser", true, cx)),
+            );
+        }
+        pane.when_some(state.snapshot(), |view, snapshot| {
+            let search = style::input(&self.search, cx)
+                .small()
+                .prefix(IconName::Search)
+                .cleanable(true);
+            let header = h_flex()
+                .p_3()
+                .justify_between()
+                .child(style::heading("My devices"))
+                .child(div().w(px(240.)).child(search));
+            view.child(
+                style::card(cx)
+                    .flex_1()
+                    .min_h_0()
+                    .child(header)
+                    .child(self.peer_list(snapshot, cx)),
+            )
+        })
     }
 }

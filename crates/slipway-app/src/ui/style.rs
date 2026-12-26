@@ -1,12 +1,17 @@
 //! Slipway palette and shared desktop controls.
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, h_flex, tag::Tag,
-    tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode,
+    alert::Alert,
+    h_flex,
+    input::{Input, InputState},
+    tag::Tag,
+    tooltip::Tooltip,
+    v_flex,
 };
 use gpui_kit::{
-    App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+    App, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
 use slipway_core::config::Appearance;
 
@@ -103,6 +108,8 @@ pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
         c.success = color(0x18935a, 0x3dc982);
         c.warning = color(0xd9730d, 0xf39b3d);
         c.danger = color(0xcf3636, 0xf06666);
+        c.switch = color(0xa3acb9, 0x596372);
+        c.switch_thumb = rgb(0xffffff).into();
         c.button_primary = c.primary;
         c.button_primary_foreground = c.primary_foreground;
         c.button_primary_hover = c.primary_hover;
@@ -206,4 +213,24 @@ pub fn operator_warning(copy: impl IntoElement, cx: &App) -> Div {
         ))
         .child(div().flex_1())
         .child(copy)
+}
+
+pub const DAEMON_UNAVAILABLE: &str = "Slipway can’t reach tailscaled. Check that the service is running. Slipway will retry automatically.";
+
+pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
+    Input::new(state)
+        .bg(cx.theme().colors.list)
+        .text_size(px(13.))
+}
+
+pub fn success_soft(cx: &App) -> Hsla {
+    tone(cx.theme().is_dark(), 0xdff4e8, 0x132e21)
+}
+
+pub fn warning(cx: &App, id: &'static str, message: &'static str) -> Alert {
+    Alert::warning(id, message).bg(tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713))
+}
+
+pub fn error(cx: &App, id: &'static str, message: impl Into<String>) -> Alert {
+    Alert::error(id, message.into()).bg(tone(cx.theme().is_dark(), 0xfbe5e5, 0x3a1a1c))
 }

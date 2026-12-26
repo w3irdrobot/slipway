@@ -3,6 +3,7 @@ use crate::state::{device_name, format_location};
 use slipway_core::groups::{ExitNodeGroup, GroupRule, PinnedNode, RuleKind};
 use slipway_core::tailscale::{ExitNodeKind, PeerInfo};
 use std::collections::{BTreeMap, HashSet};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BrowserScope {
     #[default]
@@ -83,6 +84,41 @@ impl GroupDraft {
             self.rules.push(rule);
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct LocationChoice {
+    pub name: String,
+    pub code: String,
+}
+
+/// Search by the displayed place or its code without adding duplicate menu entries.
+pub(super) fn locations(
+    snapshot: Option<&slipway_core::tailscale::TailnetSnapshot>,
+) -> [Vec<LocationChoice>; 2] {
+    let mut places = [
+        std::collections::BTreeSet::new(),
+        std::collections::BTreeSet::new(),
+    ];
+    for location in snapshot
+        .into_iter()
+        .flat_map(|s| &s.peers)
+        .filter(|p| p.is_exit_node_option)
+        .filter_map(|p| p.location.as_ref())
+    {
+        for (set, (name, code)) in places.iter_mut().zip([
+            (&location.country, &location.country_code),
+            (&location.city, &location.city_code),
+        ]) {
+            if let Some(value) = non_empty_owned(name).or_else(|| non_empty_owned(code)) {
+                set.insert(LocationChoice {
+                    name: value,
+                    code: code.trim().to_owned(),
+                });
+            }
+        }
+    }
+    places.map(|set| set.into_iter().collect())
 }
 
 pub(super) fn build_browser_rows(
@@ -328,7 +364,7 @@ pub(super) mod tests {
         }
     }
 
-    fn mullvad_exit(
+    pub(in crate::ui::exit_nodes_view) fn mullvad_exit(
         id: &str,
         name: &str,
         country: &str,

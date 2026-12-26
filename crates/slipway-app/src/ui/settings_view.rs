@@ -7,7 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     scroll::ScrollableElement as _,
     select::{Select, SelectEvent, SelectItem, SelectState},
     switch::Switch,
@@ -312,7 +312,7 @@ impl SettingsView {
         let schedule = div()
             .w(px(248.))
             .font_family(cx.theme().mono_font_family.clone())
-            .child(Input::new(&self.schedule).small());
+            .child(style::input(&self.schedule, cx).small());
         style::card(cx)
             .flex_none()
             .px_4()
