@@ -2,11 +2,19 @@
 
 mod exit_nodes_view;
 mod settings_view;
+pub(crate) mod style;
 mod tailnet_view;
 
+use crate::state::device_name;
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::{assets::IconName, div, prelude::FluentBuilder as _, svg};
+use slipway_core::tailscale::BackendState;
+
 use gpui_kit::component::{
-    ActiveTheme as _, Theme, TitleBar,
-    tab::{Tab, TabBar},
+    ActiveTheme as _, Disableable as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
     v_flex,
 };
 use gpui_kit::{
@@ -27,7 +35,7 @@ pub struct Tailnet {
 }
 
 /// Window size for the compact shell.
-const WINDOW_SIZE: Size<Pixels> = size(px(720.), px(520.));
+const WINDOW_SIZE: Size<Pixels> = size(px(1000.), px(680.));
 
 /// The three top-level views of the app, in tab order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,21 +52,63 @@ impl ShellTab {
     fn label(self) -> &'static str {
         match self {
             Self::Tailnet => "Tailnet",
-            Self::ExitNodes => "Exit Nodes",
-            Self::RotationSettings => "Rotation & Settings",
+            Self::ExitNodes => "Exit nodes",
+            Self::RotationSettings => "Rotation & settings",
         }
     }
 
-    fn index(self) -> usize {
+    fn icon(self) -> IconName {
         match self {
-            Self::Tailnet => 0,
-            Self::ExitNodes => 1,
-            Self::RotationSettings => 2,
+            Self::Tailnet => IconName::Network,
+            Self::ExitNodes => IconName::Globe,
+            Self::RotationSettings => IconName::Settings,
         }
     }
+}
 
-    fn from_index(index: usize) -> Option<Self> {
-        Self::ALL.get(index).copied()
+fn connected(state: &TailnetState) -> bool {
+    state
+        .snapshot()
+        .is_some_and(|s| s.backend_state == BackendState::Running)
+}
+
+fn status(state: &TailnetState) -> &'static str {
+    if state.needs_login() {
+        return "Signed out";
+    }
+    match state.snapshot().map(|s| s.backend_state) {
+        Some(BackendState::Running) => "Connected",
+        Some(BackendState::Stopped) => "Disconnected",
+        _ => state.status_label(),
+    }
+}
+
+impl Tailnet {
+    fn connection_button(&self, id: &'static str, browser: bool, cx: &App) -> Button {
+        let state = self.state.read(cx);
+        let action = if state.needs_login() {
+            Action::SignIn
+        } else {
+            state.connection_action()
+        };
+        let label = if browser {
+            if state.login_pending {
+                "Waiting for sign-in link…"
+            } else {
+                "Sign in with browser"
+            }
+        } else {
+            action.label()
+        };
+        let actions = self.actions.clone();
+        Button::new(id)
+            .label(label)
+            .disabled(!state.allows(&action))
+            .when(action == Action::Disconnect, |b| b.outline())
+            .when(action != Action::Disconnect, |b| b.primary())
+            .on_click(move |_, _, _| {
+                let _ = actions.try_send(action.clone());
+            })
     }
 }
 
@@ -70,6 +120,8 @@ pub struct Shell {
     settings: Entity<settings_view::SettingsView>,
     /// Re-syncs the theme when the system light/dark mode changes.
     _appearance: Subscription,
+    _subscriptions: [Subscription; 2],
+    live: Tailnet,
 }
 
 impl Shell {
@@ -79,17 +131,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Follow the system light/dark theme, now and on every change.
-        Theme::sync_system_appearance(Some(window), cx);
-        let appearance = window.observe_window_appearance(|window, cx| {
-            Theme::sync_system_appearance(Some(window), cx);
+        let preference = config.read(cx).config().theme;
+        style::apply(preference, window, cx);
+        let observed = config.clone();
+        let appearance = window.observe_window_appearance(move |window, cx| {
+            style::apply(observed.read(cx).config().theme, window, cx);
         });
-
+        let mut current = preference;
+        let subscriptions = [
+            cx.observe(&tailnet.state, |_, _, cx| cx.notify()),
+            cx.observe_in(&config, window, move |_, store, window, cx| {
+                let theme = store.read(cx).config().theme;
+                if theme != current {
+                    current = theme;
+                    style::apply(theme, window, cx);
+                }
+            }),
+        ];
+        let live = tailnet.clone();
         let settings = cx.new(|cx| {
             settings_view::SettingsView::new(tailnet.clone(), config.clone(), window, cx)
         });
-        let exit_nodes = cx.new(|cx| ExitNodesView::new(tailnet.clone(), config, window, cx));
-        let tailnet = cx.new(|cx| TailnetView::new(tailnet, window, cx));
+        let exit_nodes =
+            cx.new(|cx| ExitNodesView::new(tailnet.clone(), config.clone(), window, cx));
+        let tailnet = cx.new(|cx| TailnetView::new(tailnet, config, window, cx));
 
         Self {
             tab: ShellTab::default(),
@@ -97,10 +162,12 @@ impl Shell {
             exit_nodes,
             settings,
             _appearance: appearance,
+            live,
+            _subscriptions: subscriptions,
         }
     }
 
-    fn render_title_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self) -> impl IntoElement {
         // The default close button removes the window. Whether that quits
         // the app or leaves it running in the tray is decided by the quit
         // mode main sets (see main.rs), so every close path — title bar
@@ -108,24 +175,90 @@ impl Shell {
         TitleBar::new().child(SharedString::from("Slipway"))
     }
 
-    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        TabBar::new("shell-tabs")
-            .children(
-                ShellTab::ALL
-                    .iter()
-                    .map(|tab| Tab::new().label(tab.label())),
+    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let state = self.live.state.read(cx);
+        let snapshot = state.snapshot();
+        let peer = snapshot.and_then(|s| {
+            s.peers
+                .iter()
+                .find(|p| Some(&p.id) == state.active_exit_node_id())
+        });
+        let line = if connected(state) {
+            match peer {
+                Some(p) => format!(
+                    "Connected · {}",
+                    p.location
+                        .as_ref()
+                        .map(|l| l.city.as_str())
+                        .filter(|city| !city.is_empty())
+                        .unwrap_or_else(|| device_name(p))
+                ),
+                None if state.active_exit_node_id().is_some() => "Connected · Exit node".into(),
+                None => "Direct · no exit node".into(),
+            }
+        } else {
+            status(state).to_owned()
+        };
+        let detail = snapshot.and_then(|s| s.tailnet_name.clone()).or_else(|| {
+            snapshot?
+                .self_node
+                .as_ref()
+                .map(|p| device_name(p).to_owned())
+        });
+        let footer = v_flex()
+            .px_3()
+            .pb_4()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(style::dot(connected(state), cx))
+                    .child(div().truncate().font_semibold().child(line)),
             )
-            .selected_index(self.tab.index())
-            .on_click(cx.listener(|this, index: &usize, _window, cx| {
-                if let Some(tab) = ShellTab::from_index(*index) {
-                    this.tab = tab;
-                    cx.notify();
-                }
-            }))
+            .when_some(detail, |col, text| {
+                col.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(text),
+                )
+            })
+            .child(
+                self.live
+                    .connection_button("connection-action", false, cx)
+                    .w_full(),
+            );
+        let brand = h_flex()
+            .p_3()
+            .gap_2()
+            .child(
+                svg()
+                    .data(crate::APP_ICON)
+                    .size(px(32.))
+                    .text_color(cx.theme().primary),
+            )
+            .child(style::title("Slipway"));
+        Sidebar::new("navigation")
+            .w(px(204.))
+            .flex_none()
+            .header(brand)
+            .footer(footer)
+            .child(
+                SidebarMenu::new().children(ShellTab::ALL.into_iter().map(|tab| {
+                    SidebarMenuItem::new(tab.label())
+                        .icon(tab.icon())
+                        .active(self.tab == tab)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tab = tab;
+                            cx.notify();
+                        }))
+                })),
+            )
     }
 
     fn render_active_tab(&self) -> impl IntoElement {
-        let content = v_flex().flex_1().min_h_0().overflow_hidden();
+        let content = v_flex().flex_1().min_w_0().min_h_0().overflow_hidden();
         match self.tab {
             ShellTab::Tailnet => content.child(self.tailnet.clone()),
             ShellTab::ExitNodes => content.child(self.exit_nodes.clone()),
@@ -141,9 +274,17 @@ impl Render for Shell {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(self.render_title_bar(cx))
-            .child(self.render_tab_bar(cx))
-            .child(self.render_active_tab())
+            .child(self.render_title_bar())
+            .font_family(theme.font_family.clone())
+            .text_size(px(13.))
+            .child(
+                h_flex()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.sidebar(cx))
+                    .child(self.render_active_tab()),
+            )
     }
 }
 
@@ -160,6 +301,7 @@ pub fn open_main_window(
 ) -> Task<Result<()>> {
     let bounds = Bounds::centered(None, WINDOW_SIZE, cx);
     let options = WindowOptions {
+        app_id: Some("slipway".into()),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         ..TitleBar::window_options()
     };

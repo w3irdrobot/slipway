@@ -22,6 +22,15 @@ const CONFIG_FILE_NAME: &str = "config.toml";
 const XDG_CONFIG_HOME_ENV: &str = "XDG_CONFIG_HOME";
 const HOME_ENV: &str = "HOME";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 /// Top-level user configuration persisted in `config.toml`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,6 +40,8 @@ pub struct SlipwayConfig {
     /// Whether the desktop status-area tray icon is enabled.
     #[serde(default = "default_true")]
     pub tray_enabled: bool,
+    pub theme: Appearance,
+    pub compact_lists: bool,
     pub notifications: NotificationConfig,
     pub rotation: RotationConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -42,6 +53,8 @@ impl Default for SlipwayConfig {
         Self {
             allow_lan_access: false,
             tray_enabled: true,
+            theme: Appearance::System,
+            compact_lists: false,
             notifications: NotificationConfig::default(),
             rotation: RotationConfig::default(),
             exit_node_groups: Vec::new(),
@@ -274,6 +287,17 @@ mod tests {
     }
 
     #[test]
+    fn appearance_is_optional_and_defaults_to_comfortable_system_rows() {
+        let old: SlipwayConfig = toml::from_str("tray_enabled = false").unwrap();
+        assert!(!old.compact_lists);
+        assert_eq!(old.theme, Appearance::System);
+        let compact: SlipwayConfig =
+            toml::from_str("compact_lists = true\ntheme = 'light'").unwrap();
+        assert!(compact.compact_lists);
+        assert_eq!(compact.theme, Appearance::Light);
+    }
+
+    #[test]
     fn atomic_save_writes_readable_toml_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/slipway/config.toml");
@@ -281,6 +305,8 @@ mod tests {
         let config = SlipwayConfig {
             allow_lan_access: true,
             tray_enabled: true,
+            theme: Appearance::Dark,
+            compact_lists: true,
             notifications: NotificationConfig {
                 enabled: true,
                 on_rotation: true,
@@ -309,6 +335,8 @@ mod tests {
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("allow_lan_access = true"));
+        assert!(raw.contains("compact_lists = true"));
+        assert!(raw.contains("theme = \"dark\""));
         assert!(raw.contains("[[exit_node_groups]]"));
         assert!(raw.contains("node_id = \"nHomeCNTRL\""));
         assert!(raw.contains("kind = \"mullvad\""));

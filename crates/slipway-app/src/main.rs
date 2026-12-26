@@ -49,6 +49,7 @@ fn main() -> Result<(), String> {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            ui::style::load_fonts(cx);
 
             let (actions, action_rx) = async_channel::unbounded();
             let (commands, command_rx) = async_channel::unbounded();

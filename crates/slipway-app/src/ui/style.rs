@@ -1,0 +1,209 @@
+//! Slipway palette and shared desktop controls.
+use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, h_flex, tag::Tag,
+    tooltip::Tooltip, v_flex,
+};
+use gpui_kit::{
+    App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+};
+use slipway_core::config::Appearance;
+
+pub fn load_fonts(cx: &App) {
+    let Some(paths) = std::env::var_os("SLIPWAY_FONTS") else {
+        return;
+    };
+    let mut fonts = Vec::new();
+    for name in [
+        "PlusJakartaSans-Regular",
+        "PlusJakartaSans-SemiBold",
+        "PlusJakartaSans-Bold",
+        "JetBrainsMono-Regular",
+    ] {
+        if let Some(data) = std::env::split_paths(&paths)
+            .find_map(|dir| std::fs::read(dir.join(format!("{name}.ttf"))).ok())
+        {
+            fonts.push(data.into());
+        }
+    }
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        log::warn!("Cannot load Slipway fonts: {err}");
+    }
+}
+
+fn tone(dark: bool, light: u32, night: u32) -> Hsla {
+    rgb(if dark { night } else { light }).into()
+}
+
+pub fn apply(preference: Appearance, window: &mut Window, cx: &mut App) {
+    let mode = match preference {
+        Appearance::System => window.appearance().into(),
+        Appearance::Light => ThemeMode::Light,
+        Appearance::Dark => ThemeMode::Dark,
+    };
+    Theme::change(mode, Some(window), cx);
+    let families = cx.text_system().all_font_names();
+    Theme::update(cx, |theme| {
+        for (slot, choices) in [
+            (&mut theme.font_family, ["Plus Jakarta Sans", "Noto Sans"]),
+            (
+                &mut theme.mono_font_family,
+                ["JetBrains Mono", "Noto Sans Mono"],
+            ),
+        ] {
+            if let Some(name) = choices
+                .into_iter()
+                .find(|name| families.iter().any(|family| family == name))
+            {
+                *slot = name.into();
+            }
+        }
+        theme.font_size = px(13.);
+        theme.mono_font_size = px(12.);
+        theme.radius = px(10.);
+        theme.radius_lg = px(14.);
+        let color = |light, dark| tone(mode.is_dark(), light, dark);
+        let c = &mut theme.colors;
+        c.background = color(0xf2f5f9, 0x11151b);
+        c.list = color(0xffffff, 0x1a2029);
+        c.popover = c.list;
+        c.sidebar = color(0xe7ecf3, 0x0c1015);
+        c.tab_bar = c.sidebar;
+        c.tab_bar_segmented = c.sidebar;
+        c.tab_active = c.list;
+        c.title_bar = c.background;
+        c.list_hover = color(0xeef2f7, 0x222a35);
+        c.secondary_hover = c.list_hover;
+        c.border = color(0xdce2ea, 0x2a323e);
+        c.sidebar_border = c.border;
+        c.title_bar_border = c.border;
+        c.input = c.border;
+        c.foreground = color(0x152030, 0xe7ebf1);
+        c.sidebar_foreground = c.foreground;
+        c.popover_foreground = c.foreground;
+        c.tab_active_foreground = c.foreground;
+        c.muted_foreground = color(0x596678, 0xa3adbc);
+        c.tab_foreground = c.muted_foreground;
+        c.muted = c.sidebar;
+        c.primary = color(0x1d5fd6, 0x4b8bf7);
+        c.ring = c.primary;
+        c.caret = c.primary;
+        c.link = c.primary;
+        c.info = c.primary;
+        c.accent = c.primary;
+        c.primary_hover = color(0x1750b8, 0x6a9ff8);
+        c.primary_active = c.primary_hover;
+        c.list_active = color(0xe2ebfc, 0x1a2a47);
+        c.sidebar_accent = c.list_active;
+        c.sidebar_accent_foreground = c.primary;
+        c.list_active_border = c.primary;
+        c.primary_foreground = color(0xffffff, 0x0b1220);
+        c.accent_foreground = c.primary_foreground;
+        c.success = color(0x18935a, 0x3dc982);
+        c.warning = color(0xd9730d, 0xf39b3d);
+        c.danger = color(0xcf3636, 0xf06666);
+        c.button_primary = c.primary;
+        c.button_primary_foreground = c.primary_foreground;
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_danger = c.danger;
+        c.secondary = c.list;
+        c.secondary_foreground = c.foreground;
+        c.button_secondary = c.secondary;
+        c.button_secondary_foreground = c.foreground;
+        c.button_secondary_hover = c.list_hover;
+        c.button = c.list;
+        c.button_foreground = c.foreground;
+        c.button_hover = c.list_hover;
+    });
+}
+
+pub fn row_height(compact: bool) -> Pixels {
+    px(if compact { 34. } else { 52. })
+}
+
+pub fn card(cx: &App) -> Div {
+    v_flex()
+        .bg(cx.theme().colors.list)
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(px(14.))
+        .overflow_hidden()
+}
+
+pub fn title(text: &'static str) -> Div {
+    div().font_semibold().text_size(px(20.)).child(text)
+}
+
+pub fn heading(text: impl IntoElement) -> Div {
+    div().font_semibold().text_size(px(15.)).child(text)
+}
+
+pub fn caption(text: &str, cx: &App) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_semibold()
+        .text_color(tone(cx.theme().is_dark(), 0x8c96a5, 0x6d7787))
+        .child(text.to_uppercase())
+}
+
+pub fn fact(label: &str, value: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(caption(label, cx))
+        .child(value)
+}
+
+pub fn info(
+    id: impl Into<ElementId>,
+    text: impl Into<String>,
+    cx: &App,
+) -> gpui_kit::Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .flex_none()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(IconName::Info).size(px(14.)))
+        .tooltip(move |window, cx| Tooltip::new(text.clone()).max_w(px(300.)).build(window, cx))
+}
+
+pub fn dot(online: bool, cx: &App) -> Div {
+    div().flex_none().size(px(8.)).rounded_full().bg(if online {
+        cx.theme().success
+    } else {
+        tone(cx.theme().is_dark(), 0xa3acb9, 0x596372)
+    })
+}
+
+pub fn accent_tag(label: &'static str, cx: &App) -> Tag {
+    Tag::custom(
+        cx.theme().list_active,
+        cx.theme().primary,
+        cx.theme().list_active,
+    )
+    .xsmall()
+    .rounded(px(6.))
+    .child(label)
+}
+
+pub fn operator_warning(copy: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .gap_2()
+        .rounded(px(10.))
+        .px_3()
+        .py_2()
+        .bg(tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713))
+        .child(dot(false, cx).bg(cx.theme().warning))
+        .child("Read-only · Operator access required")
+        .child(info(
+            "operator-info",
+            "Run the copied command in a terminal to let Slipway change Tailscale settings.",
+            cx,
+        ))
+        .child(div().flex_1())
+        .child(copy)
+}
