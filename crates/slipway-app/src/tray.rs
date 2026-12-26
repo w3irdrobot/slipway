@@ -183,7 +183,7 @@ impl ksni::Tray for KsniTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![self.connection.state.icon()]
+        self.connection.state.icons()
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -222,47 +222,42 @@ enum TrayVisualState {
 }
 
 impl TrayVisualState {
-    // A circle with a minus, check, routing arrow or exclamation mark.
-    // ksni takes ARGB in network order, with transparent corners.
-    fn icon(self) -> ksni::Icon {
-        let color: u32 = match self {
-            Self::Disconnected => 0xff949ba6,
-            Self::Connected => 0xff10835e,
-            Self::ExitNodeActive => 0xff2665ce,
-            Self::Warning => 0xffdf7300,
+    fn icons(self) -> Vec<ksni::Icon> {
+        use gpui_kit::{DevicePixels, SvgRenderer, SvgSize, size};
+
+        let [red, green, blue] = match self {
+            Self::Disconnected => [0xa3, 0xac, 0xb9],
+            Self::Connected => [0x18, 0x93, 0x5a],
+            Self::ExitNodeActive => [0x1d, 0x5f, 0xd6],
+            Self::Warning => [0xd9, 0x73, 0x0d],
         };
-        let mut data = Vec::with_capacity(32 * 32 * 4);
-        for y in -16i32..16 {
-            for x in -16i32..16 {
-                let mark = match self {
-                    Self::Disconnected => x.abs() <= 8 && y.abs() <= 2,
-                    Self::Connected => {
-                        let check = if x < -3 { x + 9 } else { 3 - x };
-                        (-9..=9).contains(&x) && (y - check).abs() <= 3
-                    }
-                    Self::ExitNodeActive => {
-                        (x.abs() <= 2 && (-8..=9).contains(&y))
-                            || (x.abs() <= 9 && (y + 9 - x.abs()).abs() <= 2)
-                    }
-                    Self::Warning => {
-                        x.abs() <= 2 && ((-10..=2).contains(&y) || (6..=10).contains(&y))
-                    }
-                };
-                let pixel = if x * x + y * y > 225 {
-                    0
-                } else if mark {
-                    0xffffffff
-                } else {
-                    color
-                };
-                data.extend(pixel.to_be_bytes());
-            }
-        }
-        ksni::Icon {
-            width: 32,
-            height: 32,
-            data,
-        }
+        let renderer = SvgRenderer::new(std::sync::Arc::new(gpui_kit::assets::Assets));
+        let mark = renderer
+            .parse_svg(crate::APP_ICON)
+            .expect("embedded Slipway SVG");
+        [32, 22, 16]
+            .into_iter()
+            .map(|edge| {
+                let side = DevicePixels(edge);
+                let image = renderer
+                    .render_parsed(&mark, SvgSize::ExactSize(size(side, side)))
+                    .expect("rasterize tray mark");
+                // GPUI supplies BGRA. Keep coverage and tint the mask in ksni's network-order ARGB.
+                let data = image
+                    .as_bytes(0)
+                    .expect("SVG frame")
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|pixel| [pixel[3], red, green, blue])
+                    .collect();
+                ksni::Icon {
+                    width: edge,
+                    height: edge,
+                    data,
+                }
+            })
+            .collect()
     }
 }
 
@@ -492,6 +487,28 @@ mod tests {
             let (commands, received) = unbounded();
             let mut tray = KsniTray::new(&state, commands);
             assert_eq!(activate_all(&mut tray, &received), expected);
+        }
+    }
+
+    #[test]
+    fn panel_sizes_keep_the_same_mark_across_states() {
+        let reference = TrayVisualState::Disconnected.icons();
+        assert_eq!(
+            reference.iter().map(|icon| icon.width).collect::<Vec<_>>(),
+            [32, 22, 16]
+        );
+        for state in [
+            TrayVisualState::Connected,
+            TrayVisualState::ExitNodeActive,
+            TrayVisualState::Warning,
+        ] {
+            for (icon, base) in state.icons().iter().zip(&reference) {
+                let alpha = icon.data.iter().step_by(4);
+                assert!(alpha.clone().eq(base.data.iter().step_by(4)));
+                assert!(alpha.clone().any(|&a| a == 255));
+                assert!(alpha.clone().any(|&a| a == 0));
+                assert_ne!(icon.data, base.data);
+            }
         }
     }
 
