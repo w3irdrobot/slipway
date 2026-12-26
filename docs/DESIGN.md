@@ -17,7 +17,7 @@ Tailscale does not ship an official Linux GUI. Community Linux GUIs exist, but r
 
 ## What using it looks like
 
-You launch `slipway` (or start it with `slipway --minimized` via KDE Autostart). A compact status-aware icon sits in the KDE Plasma panel showing whether Tailscale is disconnected, connected, routing through an exit node, or reporting a rotation warning. Right-clicking it gives a minimal menu: Connect/Disconnect, Rotate Now, Open Slipway, and Quit.
+You launch `slipway` (or start it with `slipway --minimized` via KDE Autostart). A compact status-aware icon sits in the KDE Plasma panel showing whether Tailscale is disconnected, connected, routing through an exit node, or reporting a rotation warning. Clicking it opens a minimal menu: Open Slipway, Rotate Now, and Disconnect while connected, or Open Slipway and Connect otherwise, with Quit at the bottom.
 
 Clicking Open Slipway opens a compact `gpui-kit` window that follows your KDE light/dark theme with three navigation views:
 
@@ -99,7 +99,7 @@ Scheduler state lives at `$XDG_STATE_HOME/slipway/state.toml` (atomic write): `p
 ### KDE Plasma tray, notifications, and GPUI lifecycle
 
 - **Tray backend (`TrayBackend` trait):** Implemented on Linux using `ksni` (pure-Rust `StatusNotifierItem` + `DBusMenu` over `zbus`, no GTK dependency, decoupled from `gpui-kit`'s pinned `gpui` crate version). Runs on its own background task and sends typed `TrayCommand` events over a channel into the app runtime.
-- **Minimal tray menu:** Connect / Disconnect, Rotate Now, Open Slipway, Quit. Icon changes across four states: Disconnected, Connected, Exit Node Active, Warning/Error.
+- **Minimal tray menu:** opens on left-click. Open Slipway, Rotate Now, Disconnect while connected; Open Slipway, Connect otherwise; Quit after a separator (D-013). Icon changes across four states: Disconnected, Connected, Exit Node Active, Warning/Error.
 - **Window lifecycle:** When the tray icon setting is enabled, closing the main window hides or destroys the GPUI window to free GPU memory while keeping the tray and scheduler alive; Open Slipway reopens/focuses it. When the tray icon setting is disabled, closing the window quits cleanly. `--minimized` starts directly in the tray with no initial window.
 - **Notifications:** Sent over session D-Bus (`org.freedesktop.Notifications`) for rotation errors and empty/offline group warnings by default, with an opt-in setting for successful rotation notifications.
 
