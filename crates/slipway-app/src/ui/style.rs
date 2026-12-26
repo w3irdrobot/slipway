@@ -9,11 +9,11 @@ use gpui_kit::component::{
     tooltip::Tooltip,
     v_flex,
 };
-use gpui_kit::rems;
 use gpui_kit::{
     App, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
+use gpui_kit::{prelude::FluentBuilder as _, rems};
 use slipway_core::config::Appearance;
 
 pub fn init(cx: &mut App) {
@@ -164,6 +164,10 @@ pub fn row_height(compact: bool, cx: &App) -> Pixels {
     (cx.theme().font_size * height).round()
 }
 
+pub fn list_page() -> Div {
+    v_flex().size_full().max_w(px(1240.)).mx_auto()
+}
+
 pub fn card(cx: &App) -> Div {
     v_flex()
         .bg(cx.theme().colors.list)
@@ -182,14 +186,14 @@ pub fn heading(text: impl IntoElement) -> Div {
 }
 
 pub fn faint(cx: &App) -> Hsla {
-    tone(cx.theme().is_dark(), 0x637084, 0x99a6ba)
+    tone(cx.theme().is_dark(), 0x697589, 0x8996a9)
 }
 pub fn warning_soft(cx: &App) -> Hsla {
     tone(cx.theme().is_dark(), 0xfdefdd, 0x3a2713)
 }
 pub fn caption(text: &str, cx: &App) -> Div {
     div()
-        .text_size(rems(0.8125))
+        .text_xs()
         .font_semibold()
         .text_color(faint(cx))
         .child(text.to_uppercase())
@@ -219,11 +223,30 @@ pub fn info(
 }
 
 pub fn dot(online: bool, cx: &App) -> Div {
-    div().flex_none().size(px(8.)).rounded_full().bg(if online {
+    let fill = if online {
         cx.theme().success
     } else {
         tone(cx.theme().is_dark(), 0xa3acb9, 0x596372)
-    })
+    };
+    div()
+        .flex_none()
+        .size(px(8.))
+        .rounded_full()
+        .bg(fill)
+        .when(online, |dot| {
+            dot.shadow(vec![
+                gpui_kit::BoxShadow::new(px(0.), px(0.), success_soft(cx)).spread_radius(px(3.)),
+            ])
+        })
+}
+
+pub fn neutral_tag(label: impl IntoElement, cx: &App) -> Tag {
+    let fill = cx.theme().sidebar;
+    Tag::custom(fill, cx.theme().muted_foreground, fill)
+        .xsmall()
+        .rounded_full()
+        .text_size(px(11.))
+        .child(label)
 }
 
 pub fn accent_tag(label: &'static str, cx: &App) -> Tag {
@@ -234,6 +257,7 @@ pub fn accent_tag(label: &'static str, cx: &App) -> Tag {
     )
     .xsmall()
     .rounded_full()
+    .text_size(px(11.))
     .child(label)
 }
 

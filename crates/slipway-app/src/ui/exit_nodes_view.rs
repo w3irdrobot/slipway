@@ -74,8 +74,9 @@ struct BrowserRowContext {
 impl BrowserRow {
     fn height(&self, compact: bool, cx: &gpui_kit::App) -> Pixels {
         match self {
-            Self::SectionHeader { .. } => cx.theme().font_size * 2.,
-            Self::Country { .. } | Self::City { .. } => (cx.theme().font_size * 1.75).round(),
+            Self::SectionHeader { .. } => px(42.),
+            Self::Country { .. } => px(30.),
+            Self::City { .. } => px(26.),
             Self::Node { .. } => style::row_height(compact, cx),
         }
     }
@@ -366,7 +367,6 @@ impl ExitNodesView {
 
         let actions_suggested = self.tailnet.actions.clone();
         let suggested_button = Button::new("use-suggested-exit-node")
-            .outline()
             .label("Use suggested")
             .tooltip("Select Tailscale's suggested exit node")
             .disabled(!state.allows(&Action::UseSuggestedExitNode))
@@ -475,9 +475,9 @@ impl ExitNodesView {
                 h_flex()
                     .gap_2()
                     .flex_wrap()
-                    .child(div().w(rems(17.)).flex_none().child(scope))
+                    .child(div().w(px(254.)).flex_none().child(scope))
                     .child(
-                        div().flex_1().min_w(rems(10.)).child(
+                        div().flex_1().min_w(px(164.)).child(
                             style::input(&self.search, cx)
                                 .prefix(IconName::Search)
                                 .cleanable(true),
@@ -488,14 +488,14 @@ impl ExitNodesView {
                 h_flex()
                     .gap_2()
                     .child(
-                        div().h_8().flex_1().min_w_0().child(
+                        div().h_8().w(px(158.)).child(
                             Select::new(&self.country_filter)
                                 .placeholder("All countries")
                                 .cleanable(true),
                         ),
                     )
                     .child(
-                        div().h_8().flex_1().min_w_0().child(
+                        div().h_8().w(px(144.)).child(
                             Select::new(&self.city_filter)
                                 .placeholder("All cities")
                                 .cleanable(true),
@@ -624,10 +624,11 @@ impl ExitNodesView {
                 .h(row.height(row_ctx.compact, cx))
                 .px(px(24.))
                 .gap_2()
+                .pt(px(10.))
                 .child(style::caption(title, cx))
                 .child(
                     div()
-                        .text_size(rems(0.8125))
+                        .text_xs()
                         .text_color(style::faint(cx))
                         .child(count.to_string()),
                 )
@@ -641,10 +642,13 @@ impl ExitNodesView {
                     r.child(
                         div()
                             .rounded(px(4.))
-                            .px_1()
+                            .px(px(5.))
+                            .py(px(2.))
                             .bg(cx.theme().sidebar)
+                            .text_color(cx.theme().muted_foreground)
+                            .font_bold()
                             .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(rems(0.8125))
+                            .text_size(px(10.))
                             .child(code.clone()),
                     )
                 })
@@ -658,7 +662,7 @@ impl ExitNodesView {
                 )
                 .child(
                     div()
-                        .text_size(rems(0.8125))
+                        .text_xs()
                         .text_color(style::faint(cx))
                         .child(format!("{count} nodes")),
                 )
@@ -666,7 +670,7 @@ impl ExitNodesView {
             BrowserRow::City { name, count } => h_flex()
                 .w_full()
                 .h(row.height(row_ctx.compact, cx))
-                .pl(px(46.))
+                .pl(px(44.))
                 .pr(px(24.))
                 .justify_between()
                 .child(
@@ -679,7 +683,7 @@ impl ExitNodesView {
                 )
                 .child(
                     div()
-                        .text_size(rems(0.8125))
+                        .text_xs()
                         .text_color(style::faint(cx))
                         .child(count.to_string()),
                 )
@@ -704,7 +708,9 @@ impl ExitNodesView {
                 let node_id = peer.id.clone();
                 let use_button = Button::new(("browser-use", index))
                     .small()
-                    .outline()
+                    .h(px(28.))
+                    .min_w(px(48.))
+                    .rounded(px(6.))
                     .label("Use")
                     .disabled(is_active || !peer.online || !row_ctx.can_switch)
                     .on_click(move |_, _, _| {
@@ -715,6 +721,7 @@ impl ExitNodesView {
                 let peer_index = *peer_index;
                 let pin_button = Button::new(("browser-pin", index))
                     .small()
+                    .size(px(28.))
                     .icon(IconName::Pin)
                     .tooltip(if is_pinned {
                         "Unpin from group"
@@ -729,6 +736,7 @@ impl ExitNodesView {
                     } else {
                         style::faint(cx)
                     })
+                    .when(is_pinned, |b| b.bg(cx.theme().list_active))
                     .disabled(!row_ctx.can_pin)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.toggle_pin_for_peer(&snapshot.peers[peer_index], cx);
@@ -755,40 +763,47 @@ impl ExitNodesView {
                                 .child("Shared"),
                         )
                     });
+                let subtitle = subtitle.map(|text| {
+                    div()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(style::faint(cx))
+                        .child(text)
+                });
                 let details = if row_ctx.compact {
-                    h_flex().gap_3()
+                    h_flex().gap_2().child(identity.flex_1()).children(
+                        subtitle.map(|text| text.w(px(170.)).max_w(gpui_kit::relative(0.5))),
+                    )
                 } else {
-                    v_flex().gap(px(3.))
+                    v_flex().child(identity).children(subtitle)
                 };
-                let details =
-                    details
-                        .flex_1()
-                        .min_w_0()
-                        .child(identity)
-                        .when_some(subtitle, |r, text| {
-                            r.child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(style::faint(cx))
-                                    .child(text),
-                            )
-                        });
                 let line = h_flex()
+                    .relative()
                     .size_full()
                     .rounded(px(10.))
                     .when(is_active, |r| {
-                        r.bg(cx.theme().list_active)
-                            .border_l(px(3.))
-                            .border_color(cx.theme().primary)
+                        r.bg(cx.theme().list_active).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(8.))
+                                .bottom(px(8.))
+                                .w(px(3.))
+                                .rounded_full()
+                                .bg(cx.theme().primary),
+                        )
                     })
                     .when(!is_active, |r| r.hover(|h| h.bg(cx.theme().list_hover)))
                     .gap(px(12.))
                     .px(px(16.))
                     .child(style::dot(peer.online, cx))
-                    .child(details)
-                    .child(pin_button)
-                    .when(!is_active, |r| r.child(use_button));
+                    .child(details.flex_1().min_w_0())
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(pin_button)
+                            .when(!is_active, |r| r.child(use_button)),
+                    );
                 div()
                     .w_full()
                     .px(px(8.))
@@ -806,8 +821,7 @@ impl Render for ExitNodesView {
         let store = self.config.read(cx);
         let snapshot = state.snapshot();
 
-        v_flex()
-            .size_full()
+        style::list_page()
             .px(px(24.))
             .pt(px(24.))
             .pb(px(16.))

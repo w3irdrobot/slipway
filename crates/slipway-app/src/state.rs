@@ -173,6 +173,18 @@ pub fn local_time(timestamp: Timestamp) -> String {
         .to_string()
 }
 
+pub fn os_name(peer: &PeerInfo) -> &str {
+    match peer.os.as_str() {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "macos" | "darwin" => "macOS",
+        "ios" => "iOS",
+        "android" => "Android",
+        "freebsd" => "FreeBSD",
+        other => other,
+    }
+}
+
 pub fn device_name(peer: &PeerInfo) -> &str {
     if !peer.hostname.is_empty() {
         &peer.hostname

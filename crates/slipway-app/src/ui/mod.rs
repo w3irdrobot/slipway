@@ -143,7 +143,6 @@ impl Tailnet {
         Button::new(id)
             .label(label)
             .disabled(!state.allows(&action))
-            .when(action == Action::Disconnect, |b| b.outline())
             .when(action != Action::Disconnect, |b| b.primary())
             .on_click(move |_, _, _| {
                 let _ = actions.try_send(action.clone());

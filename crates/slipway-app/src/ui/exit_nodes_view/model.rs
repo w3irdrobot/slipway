@@ -337,7 +337,7 @@ pub(super) fn node_subtitle(peer: &PeerInfo) -> Option<String> {
             parts.insert(0, ip.to_string());
         }
         if !peer.os.is_empty() {
-            parts.push(peer.os.clone());
+            parts.push(crate::state::os_name(peer).to_owned());
         }
     }
     if parts.is_empty() && !peer.tags.is_empty() {

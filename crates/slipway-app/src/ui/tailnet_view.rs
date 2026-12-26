@@ -46,8 +46,7 @@ impl TailnetView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search name, IP, OS, tag"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search peers"));
         let subscriptions = [
             cx.observe(&config, |_, _, cx| cx.notify()),
             cx.observe(&tailnet.state, |_, _, cx| cx.notify()),
@@ -71,22 +70,13 @@ impl TailnetView {
 
     fn copy_button(
         &self,
-        id: impl Into<ElementId>,
+        id: ElementId,
         value: String,
-        label: &str,
         tooltip: impl Into<gpui_kit::SharedString>,
         cx: &Context<Self>,
     ) -> Button {
-        let id = id.into();
-        let label = if self.copied.as_ref() == Some(&id) {
-            "Copied"
-        } else {
-            label
-        };
         Button::new(id.clone())
-            .ghost()
             .small()
-            .label(label.to_owned())
             .tooltip(tooltip)
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
@@ -111,7 +101,7 @@ impl TailnetView {
                 .iter()
                 .find(|p| Some(&p.id) == state.active_exit_node_id())
         });
-        let mut identity = h_flex().min_w_0().gap_1().flex_wrap();
+        let mut identity = h_flex().min_w_0().gap_2().flex_wrap();
         if let Some(peer) = device {
             identity = identity
                 .child(
@@ -145,7 +135,7 @@ impl TailnetView {
                 exit.is_some_and(|p| {
                     p.exit_node_kind == slipway_core::tailscale::ExitNodeKind::Mullvad
                 }),
-                |r| r.child(Tag::secondary().xsmall().rounded_full().child("Mullvad")),
+                |r| r.child(style::neutral_tag("Mullvad", cx)),
             )
             .when(
                 snapshot
@@ -183,7 +173,7 @@ impl TailnetView {
             .child(
                 style::fact("This device", identity, cx)
                     .flex_none()
-                    .max_w(px(254.)),
+                    .max_w(rems(21.)),
             )
             .child(style::fact("Exit node", route, cx));
         style::card(cx).flex_none().p(px(20.)).child(
@@ -195,7 +185,7 @@ impl TailnetView {
                     .child(
                         div()
                             .font_semibold()
-                            .text_size(rems(1.625))
+                            .text_size(px(24.))
                             .child(super::status(state)),
                     )
                     .child(facts),
@@ -218,7 +208,7 @@ impl TailnetView {
             .child(Icon::new(gpui_kit::assets::IconName::LogIn).size(px(28.)));
         let heading = h_flex()
             .gap_2()
-            .child(div().font_semibold().text_size(rems(1.625)).child("You're signed out of Tailscale"))
+            .child(div().font_semibold().text_size(px(24.)).child("You're signed out of Tailscale"))
             .child(style::info(
                 "sign-in-info",
                 "Sign in to Tailscale in your browser to see your tailnet. Slipway picks up the change by itself.",
@@ -238,35 +228,53 @@ impl TailnetView {
     }
 
     fn operator_banner(&self, cx: &Context<Self>) -> Div {
-        style::operator_warning(
-            self.copy_button(
-                "copy-operator",
-                OPERATOR_SETUP_COMMAND.into(),
-                "Copy command",
-                OPERATOR_SETUP_COMMAND,
-                cx,
-            )
-            .outline()
-            .small(),
+        let id = ElementId::from("copy-operator");
+        let label = if self.copied.as_ref() == Some(&id) {
+            "Copied"
+        } else {
+            "Copy command"
+        };
+        let button = self.copy_button(
+            id,
+            OPERATOR_SETUP_COMMAND.into(),
+            OPERATOR_SETUP_COMMAND,
             cx,
-        )
+        );
+        style::operator_warning(button.label(label), cx)
     }
 
     fn addresses(&self, peer: &PeerInfo, scope: &str, cx: &Context<Self>) -> Div {
         h_flex()
+            .gap_2()
             .text_color(cx.theme().muted_foreground)
             .font_family(cx.theme().mono_font_family.clone())
             .children(peer.tailscale_ips.iter().map(|ip| {
                 let address = ip.to_string();
-                let label = if ip.is_ipv6() { "IPv6" } else { &address };
-                self.copy_button(
-                    format!("{scope}:{}:{address}", peer.id),
-                    address.clone(),
-                    label,
-                    format!("Copy {address}"),
-                    cx,
-                )
-                .when(ip.is_ipv4(), |b| b.w(rems(9.5)))
+                let id = ElementId::from(format!("{scope}:{}:{address}", peer.id));
+                let copied = self.copied.as_ref() == Some(&id);
+                let button = self
+                    .copy_button(id, address.clone(), format!("Copy {address}"), cx)
+                    .ghost()
+                    .px_0()
+                    .text_color(cx.theme().muted_foreground);
+                let check = Icon::new(IconName::Check)
+                    .size(px(14.))
+                    .text_color(cx.theme().success);
+                if ip.is_ipv6() {
+                    button
+                        .accessibility_label(format!("Copy IPv6 address {address}"))
+                        .when(copied, |b| b.child(check))
+                        .when(!copied, |b| b.label("v6"))
+                } else {
+                    let icon = if copied {
+                        check
+                    } else {
+                        Icon::new(gpui_kit::assets::IconName::Copy)
+                            .size(px(14.))
+                            .text_color(style::faint(cx))
+                    };
+                    button.label(address).child(icon)
+                }
             }))
     }
 
@@ -348,24 +356,23 @@ impl TailnetView {
         cx: &Context<Self>,
     ) -> Div {
         let name = device_name(peer);
-        let detail = std::iter::once(&peer.os)
-            .chain(&peer.tags)
+        let detail = std::iter::once(crate::state::os_name(peer))
+            .chain(peer.tags.iter().map(String::as_str))
             .filter(|s| !s.is_empty())
-            .cloned()
             .collect::<Vec<_>>()
             .join(" · ");
         let identity = h_flex()
             .gap_1()
             .min_w_0()
             .child(div().truncate().font_semibold().child(name.to_owned()))
-            .when(is_self, |r| {
-                r.child(
-                    Tag::secondary()
-                        .rounded_full()
-                        .xsmall()
-                        .child("This device"),
-                )
+            .when(!peer.dns_name.is_empty() && peer.dns_name != name, |row| {
+                row.child(style::info(
+                    format!("peer-{}", peer.id),
+                    format!("{} · {detail}", peer.dns_name),
+                    cx,
+                ))
             })
+            .when(is_self, |r| r.child(style::neutral_tag("This device", cx)))
             .when(peer.is_active_exit_node || peer.is_exit_node_option, |r| {
                 r.child(style::accent_tag(
                     if peer.is_active_exit_node {
@@ -387,13 +394,14 @@ impl TailnetView {
         let metadata = h_flex()
             .gap(px(12.))
             .min_w_0()
-            .child(self.addresses(peer, "peer", cx))
+            // Reserve the same column for a full IPv4 address, copy icon and v6 action.
+            .child(self.addresses(peer, "peer", cx).w(rems(11.)).flex_none())
             .child(
                 div()
                     .truncate()
                     .text_sm()
                     .text_color(style::faint(cx))
-                    .child(detail.clone()),
+                    .child(detail),
             );
         let names = if compact {
             h_flex()
@@ -413,13 +421,6 @@ impl TailnetView {
             .gap(px(12.))
             .child(style::dot(peer.online, cx))
             .child(names)
-            .when(!peer.dns_name.is_empty() && peer.dns_name != name, |row| {
-                row.child(style::info(
-                    format!("peer-{}", peer.id),
-                    format!("{} · {detail}", peer.dns_name),
-                    cx,
-                ))
-            })
             .child(
                 div()
                     .w(rems(8.))
@@ -439,7 +440,7 @@ impl TailnetView {
 impl Render for TailnetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.tailnet.state.read(cx);
-        let mut pane = v_flex().size_full().p(px(24.)).gap(px(16.)).child(
+        let mut pane = style::list_page().p(px(24.)).gap(px(16.)).child(
             h_flex()
                 .gap(px(12.))
                 .child(style::title("Tailnet"))
@@ -498,12 +499,7 @@ impl Render for TailnetView {
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(style::heading("My devices"))
-                .child(
-                    Tag::secondary()
-                        .rounded_full()
-                        .xsmall()
-                        .child(count.to_string()),
-                )
+                .child(style::neutral_tag(count.to_string(), cx))
                 .child(div().flex_1())
                 .child(div().w(rems(18.)).child(search));
             view.child(style::card(cx).flex_1().min_h_0().child(header).child(list))

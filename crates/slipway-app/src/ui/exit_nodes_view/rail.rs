@@ -47,7 +47,7 @@ impl ExitNodesView {
         .child(header);
         let scroll = v_flex().id("groups-pane-scroll").flex_1().min_h_0().gap_2();
         if let Some(draft) = &self.editor {
-            rail.w(rems(19.))
+            rail.w(px(290.))
                 .border_color(cx.theme().primary)
                 .child(
                     scroll
@@ -56,7 +56,7 @@ impl ExitNodesView {
                 )
                 .child(self.editor_footer(draft, snapshot, cx))
         } else {
-            rail.w(rems(14.)).child(
+            rail.w(px(220.)).child(
                 scroll
                     .child(self.render_groups_browser(state, store, snapshot, cx))
                     .overflow_y_scrollbar(),
