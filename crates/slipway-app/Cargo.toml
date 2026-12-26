@@ -1,0 +1,31 @@
+[package]
+name = "slipway-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "slipway"
+path = "src/main.rs"
+
+[dependencies]
+zbus.workspace = true
+async-channel.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+futures-util.workspace = true
+gpui-kit.workspace = true
+jiff.workspace = true
+ksni.workspace = true
+log.workspace = true
+slipway-core.workspace = true
+tokio = { workspace = true, features = ["macros", "process", "sync"] }
+url.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server"] }
+hyper-util.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
