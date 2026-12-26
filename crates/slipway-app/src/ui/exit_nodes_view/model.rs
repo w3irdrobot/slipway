@@ -14,9 +14,22 @@ pub(super) enum BrowserScope {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum BrowserRow {
-    SectionHeader { title: String, count: usize },
-    LocationHeader { label: String, count: usize },
-    Node { peer: Box<PeerInfo> },
+    SectionHeader {
+        title: String,
+        count: usize,
+    },
+    Country {
+        name: String,
+        code: String,
+        count: usize,
+    },
+    City {
+        name: String,
+        count: usize,
+    },
+    Node {
+        peer: Box<PeerInfo>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -179,45 +192,53 @@ pub(super) fn build_browser_rows(
     }
 
     if include_mullvad && !mullvad.is_empty() {
-        rows.push(BrowserRow::SectionHeader {
-            title: "Mullvad".into(),
-            count: mullvad.len(),
-        });
-
-        let mut grouped: BTreeMap<(String, String), Vec<&PeerInfo>> = BTreeMap::new();
-        for peer in mullvad {
-            let key = mullvad_location_key(peer);
-            grouped.entry(key).or_default().push(peer);
+        if scope == BrowserScope::All {
+            rows.push(BrowserRow::SectionHeader {
+                title: "Mullvad".into(),
+                count: mullvad.len(),
+            });
         }
-
-        for ((country_label, city_label), mut bucket) in grouped {
-            bucket.sort_by(|a, b| {
-                let a_priority = a.location.as_ref().map_or(0, |loc| loc.priority);
-                let b_priority = b.location.as_ref().map_or(0, |loc| loc.priority);
-                b.online
-                    .cmp(&a.online)
-                    .then_with(|| b_priority.cmp(&a_priority))
-                    .then_with(|| device_name(a).cmp(device_name(b)))
-                    .then_with(|| a.id.cmp(&b.id))
+        let mut countries = BTreeMap::<_, BTreeMap<_, Vec<_>>>::new();
+        for peer in mullvad {
+            let (country, city) = mullvad_location_key(peer);
+            countries
+                .entry(country)
+                .or_default()
+                .entry(city)
+                .or_default()
+                .push(peer);
+        }
+        for ((name, code), cities) in countries {
+            rows.push(BrowserRow::Country {
+                name,
+                code,
+                count: cities.values().map(Vec::len).sum(),
             });
-
-            let header_label = if city_label.is_empty() {
-                country_label
-            } else {
-                format!("{country_label} — {city_label}")
-            };
-            rows.push(BrowserRow::LocationHeader {
-                label: header_label,
-                count: bucket.len(),
-            });
-            for peer in bucket {
-                rows.push(BrowserRow::Node {
-                    peer: Box::new(peer.clone()),
+            for (city, mut bucket) in cities {
+                bucket.sort_by(|a, b| {
+                    let a_priority = a.location.as_ref().map_or(0, |loc| loc.priority);
+                    let b_priority = b.location.as_ref().map_or(0, |loc| loc.priority);
+                    b.online
+                        .cmp(&a.online)
+                        .then_with(|| b_priority.cmp(&a_priority))
+                        .then_with(|| device_name(a).cmp(device_name(b)))
+                        .then_with(|| a.id.cmp(&b.id))
                 });
+
+                if !city.is_empty() {
+                    rows.push(BrowserRow::City {
+                        name: city,
+                        count: bucket.len(),
+                    });
+                }
+                for peer in bucket {
+                    rows.push(BrowserRow::Node {
+                        peer: Box::new(peer.clone()),
+                    });
+                }
             }
         }
     }
-
     rows
 }
 
@@ -272,18 +293,12 @@ fn matches_browser_filters(
     })
 }
 
-fn mullvad_location_key(peer: &PeerInfo) -> (String, String) {
+fn mullvad_location_key(peer: &PeerInfo) -> ((String, String), String) {
     let Some(loc) = peer.location.as_ref() else {
-        return ("Other".into(), String::new());
+        return (("Other".into(), String::new()), String::new());
     };
-    let country_name = loc.country.trim();
-    let country_code = loc.country_code.trim();
-    let country_label = match (country_name.is_empty(), country_code.is_empty()) {
-        (false, false) => format!("{country_name} ({country_code})"),
-        (false, true) => country_name.to_owned(),
-        (true, false) => country_code.to_owned(),
-        (true, true) => "Other".into(),
-    };
+    let code = loc.country_code.trim().to_owned();
+    let name = non_empty_owned(&loc.country).unwrap_or_else(|| "Other".into());
     let city_name = loc.city.trim();
     let city_code = loc.city_code.trim();
     let city_label = if !city_name.is_empty() {
@@ -291,7 +306,7 @@ fn mullvad_location_key(peer: &PeerInfo) -> (String, String) {
     } else {
         city_code.to_owned()
     };
-    (country_label, city_label)
+    ((name, code), city_label)
 }
 
 pub(super) fn node_subtitle(peer: &PeerInfo) -> Option<String> {
@@ -299,7 +314,15 @@ pub(super) fn node_subtitle(peer: &PeerInfo) -> Option<String> {
     if let Some(location) = peer.location.as_ref().and_then(format_location) {
         parts.push(location);
     }
-    if !peer.tags.is_empty() {
+    if peer.exit_node_kind == ExitNodeKind::Owned {
+        if let Some(ip) = peer.tailscale_ips.first() {
+            parts.insert(0, ip.to_string());
+        }
+        if !peer.os.is_empty() {
+            parts.push(peer.os.clone());
+        }
+    }
+    if parts.is_empty() && !peer.tags.is_empty() {
         parts.push(peer.tags.join(", "));
     }
     if parts.is_empty() {
@@ -455,20 +478,20 @@ pub(super) mod tests {
             &rows[5],
             BrowserRow::SectionHeader { title, count: 3 } if title == "Mullvad"
         ));
-        assert!(matches!(
-            &rows[6],
-            BrowserRow::LocationHeader { label, count: 2 } if label == "Switzerland (CH) — Zurich"
-        ));
+        assert!(
+            matches!(&rows[6],BrowserRow::Country{name,code,count:2} if name=="Switzerland"&&code=="CH")
+        );
+        assert!(matches!(&rows[7],BrowserRow::City{name,count:2} if name=="Zurich"));
         // Higher priority Mullvad server comes first within a city.
         assert!(
-            matches!(&rows[7], BrowserRow::Node { peer } if peer.id == NodeId::new("nZrhHigh"))
+            matches!(&rows[8], BrowserRow::Node { peer } if peer.id == NodeId::new("nZrhHigh"))
         );
-        assert!(matches!(&rows[8], BrowserRow::Node { peer } if peer.id == NodeId::new("nZrhLow")));
-        assert!(matches!(
-            &rows[9],
-            BrowserRow::LocationHeader { label, count: 1 } if label == "United States (US) — Chicago"
-        ));
-        assert!(matches!(&rows[10], BrowserRow::Node { peer } if peer.id == NodeId::new("nChi")));
+        assert!(matches!(&rows[9], BrowserRow::Node { peer } if peer.id == NodeId::new("nZrhLow")));
+        assert!(
+            matches!(&rows[10],BrowserRow::Country{name,code,count:1} if name=="United States"&&code=="US")
+        );
+        assert!(matches!(&rows[11],BrowserRow::City{name,count:1} if name=="Chicago"));
+        assert!(matches!(&rows[12], BrowserRow::Node { peer } if peer.id == NodeId::new("nChi")));
     }
 
     #[test]

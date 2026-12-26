@@ -1,7 +1,7 @@
 //! Rotation controls share the same config and controller as the tray.
 
 use super::{Tailnet, style};
-use crate::state::{TailnetState, local_time};
+use crate::state::{TailnetState, device_name};
 use crate::{autostart, config_store::ConfigStore, state::Action};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IndexPath, Sizable as _,
@@ -95,6 +95,20 @@ fn pause_label(rotation: &RotationConfig, state: &TailnetState) -> &'static str 
     }
 }
 
+fn local_time(timestamp: Timestamp) -> String {
+    let local = timestamp.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let today = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .date();
+    local
+        .strftime(if local.date() == today {
+            "Today %H:%M"
+        } else {
+            "%b %d %H:%M"
+        })
+        .to_string()
+}
+
 fn schedule_status(rotation: &RotationConfig, state: &TailnetState) -> String {
     if !rotation.enabled {
         return "Off".into();
@@ -116,7 +130,10 @@ fn schedule_status(rotation: &RotationConfig, state: &TailnetState) -> String {
 fn row(label: &'static str, help: &'static str, control: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .gap_1()
-        .min_h(px(32.))
+        .px(px(16.))
+        .min_h(px(52.))
+        .border_t_1()
+        .border_color(cx.theme().border)
         .child(label)
         .child(style::info(label, help, cx))
         .child(div().flex_1())
@@ -126,10 +143,7 @@ fn row(label: &'static str, help: &'static str, control: impl IntoElement, cx: &
 fn section(label: &'static str, cx: &App) -> Div {
     style::card(cx)
         .flex_none()
-        .px_4()
-        .py_3()
-        .gap_1()
-        .child(style::heading(label))
+        .child(h_flex().px(px(16.)).h(px(44.)).child(style::heading(label)))
 }
 
 impl SettingsView {
@@ -236,16 +250,28 @@ impl SettingsView {
         let actions = self.tailnet.actions.clone();
         let rotate = actions.clone();
         let paused = state.rotation.paused;
-        let last = state
+        let mut last = state
             .rotation
             .last_rotated_at
             .map(local_time)
             .unwrap_or_else(|| "Never".into());
+        if let Some(id) = &state.rotation.last_node_id
+            && let Some(peer) = state
+                .snapshot()
+                .and_then(|s| s.peers.iter().find(|p| p.id == *id))
+        {
+            last.push_str(" · to ");
+            last.push_str(device_name(peer));
+        }
         h_flex()
             .gap_2()
             .rounded(px(10.))
             .p_3()
-            .bg(cx.theme().list_active)
+            .bg(if super::connected(state) {
+                cx.theme().list_active
+            } else {
+                cx.theme().sidebar
+            })
             .child(style::fact(
                 "Next rotation",
                 schedule_status(rotation, state),
@@ -265,7 +291,7 @@ impl SettingsView {
             .child(
                 Button::new("rotate-now")
                     .small()
-                    .primary()
+                    .outline()
                     .label("Rotate now")
                     .disabled(!store.can_save() || state.operator_required)
                     .on_click(move |_, _, _| {
@@ -304,31 +330,28 @@ impl SettingsView {
             .small()
             .placeholder("Choose group")
             .disabled(!writable)
-            .w(px(248.));
+            .w(px(200.));
         let strategy = Select::new(&self.strategy)
             .small()
             .disabled(!writable)
-            .w(px(248.));
+            .w(px(200.));
         let schedule = div()
-            .w(px(248.))
+            .w(px(200.))
             .font_family(cx.theme().mono_font_family.clone())
             .child(style::input(&self.schedule, cx).small());
         style::card(cx)
             .flex_none()
-            .px_4()
-            .py_3()
-            .gap_1()
             .child(
-                h_flex()
+                h_flex().px(px(16.)).h(px(52.))
                     .justify_between()
                     .child(style::heading("Scheduled rotation"))
                     .child(enable),
             )
-            .child(self.rotation_status(store, cx))
-            .children(self.tailnet.state.read(cx).rotation.last_status.clone())
+            .child(div().px(px(16.)).pb(px(16.)).child(self.rotation_status(store, cx)))
+            .when_some(self.tailnet.state.read(cx).rotation.last_status.clone(),|card,text|card.child(div().px(px(16.)).pb(px(8.)).text_color(cx.theme().muted_foreground).child(text)))
             .child(row(
                 "Exit node group",
-                "Choose the exit nodes rotation can use. Offline nodes are skipped.",
+                "Rotation picks from the online nodes in this group.",
                 group,
                 cx,
             ))
@@ -340,7 +363,7 @@ impl SettingsView {
             })
             .child(row(
                 "Schedule",
-                "Interval (15m, 2h) or five-field cron in local time",
+                "An interval like 15m or 1h 30m, or a five-field cron in local time (minute hour day month weekday). 0 */2 * * * = every 2 hours, on the hour.",
                 schedule,
                 cx,
             ))
@@ -351,7 +374,7 @@ impl SettingsView {
                 cx,
             ))
             .child(
-                h_flex()
+                h_flex().h(px(52.)).px(px(16.)).border_t_1().border_color(cx.theme().border)
                     .gap_2()
                     .justify_between()
                     .child(
@@ -367,7 +390,7 @@ impl SettingsView {
                     .child(
                         Button::new("apply-schedule")
                             .small()
-                            .outline()
+                            .primary()
                             .label("Save schedule")
                             .disabled(!writable || preview.is_err())
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -404,14 +427,14 @@ impl SettingsView {
             }));
         section("App", cx)
             .child(row(
-                "Show tray icon and keep running when closed",
-                "Turning this off stops rotation when you close Slipway.",
+                "Show tray icon",
+                "Keep Slipway running in the tray when you close the window. Off means closing quits.",
                 tray,
                 cx,
             ))
             .child(row(
                 "Start Slipway at login",
-                "Start minimized to the tray when you log in.",
+                "Launches minimized to the tray, so rotation starts without opening the window.",
                 login,
                 cx,
             ))
@@ -448,13 +471,13 @@ impl SettingsView {
         section("Appearance", cx)
             .child(row(
                 "Theme",
-                "System follows your desktop’s light or dark appearance.",
-                div().w(px(248.)).child(theme),
+                "System follows your Plasma light/dark setting.",
+                div().w(px(182.)).child(theme),
                 cx,
             ))
             .child(row(
                 "Compact lists",
-                "Show one line per device and exit node.",
+                "Single-line rows for devices and exit nodes. Handy with hundreds of Mullvad servers.",
                 compact,
                 cx,
             ))
@@ -462,7 +485,7 @@ impl SettingsView {
 
     fn notifications(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
         let prefs = &store.config().notifications;
-        let mut content = style::card(cx).flex_none().px_4().py_3().gap_1();
+        let mut content = style::card(cx).flex_none();
         for (id, label, checked, help) in [
             (
                 "enabled",
@@ -474,13 +497,13 @@ impl SettingsView {
                 "failure",
                 "Errors and skipped rotations",
                 prefs.on_failure,
-                "Notify when rotation fails or no eligible node is online.",
+                "Tell me when a rotation fails or a group has no online nodes.",
             ),
             (
                 "success",
                 "Successful rotations",
                 prefs.on_rotation,
-                "Notify after switching exit nodes.",
+                "A quiet note each time Slipway switches exit nodes.",
             ),
         ] {
             let control = Switch::new(id)
@@ -500,6 +523,8 @@ impl SettingsView {
                 }));
             content = content.child(if id == "enabled" {
                 h_flex()
+                    .px(px(16.))
+                    .h(px(44.))
                     .justify_between()
                     .child(style::heading(label))
                     .child(control)
@@ -516,9 +541,9 @@ impl Render for SettingsView {
         let store = self.config.read(cx);
         v_flex()
             .size_full()
-            .p_4()
-            .gap_3()
-            .child(style::title("Rotation & settings"))
+            .p(px(24.))
+            .gap(px(20.))
+            .child(style::title("Rotation & Settings"))
             .children(store.load_error().map(str::to_owned))
             .children(store.save_error().map(str::to_owned))
             .child(self.rotation(store, cx))

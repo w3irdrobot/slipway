@@ -75,7 +75,7 @@ impl BrowserRow {
     fn height(&self, compact: bool) -> Pixels {
         match self {
             Self::SectionHeader { .. } => SECTION_HEADER_HEIGHT,
-            Self::LocationHeader { .. } => LOCATION_HEADER_HEIGHT,
+            Self::Country { .. } | Self::City { .. } => LOCATION_HEADER_HEIGHT,
             Self::Node { .. } => style::row_height(compact),
         }
     }
@@ -122,11 +122,9 @@ impl ExitNodesView {
         let kinds = RULE_KINDS.map(|k| k.label().to_owned()).to_vec();
         let rule_kind = cx.new(|cx| SelectState::new(kinds, Some(IndexPath::new(0)), window, cx));
         let editor_name = cx.new(|cx| InputState::new(window, cx).placeholder("Group name"));
-        let rule_country =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Country code (e.g. CH)"));
-        let rule_city = cx.new(|cx| InputState::new(window, cx).placeholder("City (e.g. Zurich)"));
-        let rule_tags =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Tags (e.g. tag:exit)"));
+        let rule_country = cx.new(|cx| InputState::new(window, cx).placeholder("Country code"));
+        let rule_city = cx.new(|cx| InputState::new(window, cx).placeholder("City"));
+        let rule_tags = cx.new(|cx| InputState::new(window, cx).placeholder("Tags"));
 
         let initial_selected = config
             .read(cx)
@@ -374,7 +372,7 @@ impl ExitNodesView {
 
         let actions_suggested = self.tailnet.actions.clone();
         let suggested_button = Button::new("use-suggested-exit-node")
-            .primary()
+            .outline()
             .small()
             .label("Use suggested")
             .tooltip("Select Tailscale's suggested exit node")
@@ -385,9 +383,9 @@ impl ExitNodesView {
 
         h_flex()
             .gap_2()
-            .child(style::title("Exit nodes"))
+            .child(style::title("Exit Nodes"))
             .child(div().flex_1())
-            .child(clear_button)
+            .when(has_active_exit, |r| r.child(clear_button))
             .child(suggested_button)
     }
 
@@ -430,7 +428,7 @@ impl ExitNodesView {
         let label = if self.copied_operator {
             "Copied"
         } else {
-            "Copy operator setup command"
+            "Copy command"
         };
         let copy_button = Button::new("exit-copy-operator")
             .outline()
@@ -464,10 +462,26 @@ impl ExitNodesView {
         let pin_target = self.active_pin_target(store);
         let compact = store.config().compact_lists;
         let scopes = [BrowserScope::All, BrowserScope::Own, BrowserScope::Mullvad];
+        let mut counts = [0usize; 3];
+        if let Some(s) = snapshot {
+            for peer in s.peers.iter().filter(|p| p.is_exit_node_option) {
+                counts[0] += 1;
+                if peer.exit_node_kind == slipway_core::tailscale::ExitNodeKind::Mullvad {
+                    counts[2] += 1
+                } else if !peer.is_sharee_node {
+                    counts[1] += 1
+                }
+            }
+        }
         let scope = TabBar::new("scope")
             .segmented()
             .small()
-            .children(["All", "Own", "Mullvad"].map(|label| Tab::new().label(label)))
+            .children(
+                ["All", "Own", "Mullvad"]
+                    .into_iter()
+                    .zip(counts)
+                    .map(|(label, count)| Tab::new().label(format!("{label} {count}"))),
+            )
             .selected_index(
                 scopes
                     .iter()
@@ -479,12 +493,15 @@ impl ExitNodesView {
                 cx.notify();
             }));
         let filters = v_flex()
-            .gap_2()
-            .p_3()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(12.))
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(200.)).child(scope))
+                    .child(div().w(px(240.)).child(scope))
                     .child(
                         div().flex_1().min_w_0().child(
                             style::input(&self.search, cx)
@@ -500,7 +517,7 @@ impl ExitNodesView {
                     .child(
                         div().flex_1().child(
                             Select::new(&self.country_filter)
-                                .placeholder("Country")
+                                .placeholder("All countries")
                                 .small()
                                 .cleanable(true),
                         ),
@@ -508,7 +525,7 @@ impl ExitNodesView {
                     .child(
                         div().flex_1().child(
                             Select::new(&self.city_filter)
-                                .placeholder("City")
+                                .placeholder("All cities")
                                 .small()
                                 .cleanable(true),
                         ),
@@ -633,38 +650,65 @@ impl ExitNodesView {
             BrowserRow::SectionHeader { title, count } => h_flex()
                 .w_full()
                 .h(SECTION_HEADER_HEIGHT)
-                .items_center()
-                .justify_between()
-                .px_2()
-                .bg(cx.theme().sidebar)
-                .child(div().text_sm().font_semibold().child(title.clone()))
+                .px(px(24.))
+                .gap_2()
+                .child(style::caption(title, cx))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_size(px(11.))
+                        .text_color(style::faint(cx))
                         .child(count.to_string()),
                 )
                 .into_any_element(),
-            BrowserRow::LocationHeader { label, count } => h_flex()
+            BrowserRow::Country { name, code, count } => h_flex()
                 .w_full()
                 .h(LOCATION_HEADER_HEIGHT)
-                .items_center()
-                .justify_between()
-                .px_2()
-                .border_t_1()
-                .border_color(cx.theme().border)
+                .px(px(24.))
+                .gap_2()
+                .when(!code.is_empty(), |r| {
+                    r.child(
+                        div()
+                            .rounded(px(4.))
+                            .px_1()
+                            .bg(cx.theme().sidebar)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(px(11.))
+                            .child(code.clone()),
+                    )
+                })
                 .child(
                     div()
-                        .text_xs()
-                        .font_semibold()
+                        .flex_1()
                         .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label.clone()),
+                        .font_semibold()
+                        .text_size(px(12.))
+                        .child(name.clone()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(11.))
+                        .text_color(style::faint(cx))
+                        .child(format!("{count} nodes")),
+                )
+                .into_any_element(),
+            BrowserRow::City { name, count } => h_flex()
+                .w_full()
+                .h(LOCATION_HEADER_HEIGHT)
+                .pl(px(46.))
+                .pr(px(24.))
+                .justify_between()
+                .child(
+                    div()
+                        .truncate()
+                        .font_semibold()
+                        .text_size(px(12.))
                         .text_color(cx.theme().muted_foreground)
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(style::faint(cx))
                         .child(count.to_string()),
                 )
                 .into_any_element(),
@@ -672,12 +716,12 @@ impl ExitNodesView {
                 let is_active = row_ctx.active_id.as_ref() == Some(&peer.id);
                 let is_pinned = row_ctx.pinned_ids.contains(&peer.id);
                 let name = device_name(peer).to_owned();
-                let subtitle = node_subtitle(peer).filter(|_| !row_ctx.compact);
+                let subtitle = node_subtitle(peer);
                 let membership = self.editor.as_ref().and_then(|draft| {
                     if is_pinned {
                         Some("Pinned")
                     } else if draft.rules.iter().any(|rule| rule.matches(peer)) {
-                        Some("Rule")
+                        Some("via rule")
                     } else {
                         None
                     }
@@ -687,8 +731,8 @@ impl ExitNodesView {
                 let node_id = peer.id.clone();
                 let use_button = Button::new(("browser-use", index))
                     .xsmall()
-                    .when(is_active, |btn| btn.primary().label("Active"))
-                    .when(!is_active, |btn| btn.outline().label("Use"))
+                    .outline()
+                    .label("Use")
                     .disabled(is_active || !peer.online || !row_ctx.can_switch)
                     .on_click(move |_, _, _| {
                         let _ = actions.try_send(Action::SetExitNode(node_id.clone()));
@@ -705,69 +749,77 @@ impl ExitNodesView {
                     } else {
                         "Create a group to pin nodes"
                     })
-                    .when(is_pinned, |btn| btn.primary())
-                    .when(!is_pinned, |btn| btn.ghost())
+                    .ghost()
+                    .text_color(if is_pinned {
+                        cx.theme().primary
+                    } else {
+                        style::faint(cx)
+                    })
                     .disabled(!row_ctx.can_pin)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.toggle_pin_for_peer(&pin_peer, cx);
                     }));
 
-                h_flex()
-                    .w_full()
-                    .h(style::row_height(row_ctx.compact))
-                    .when(is_active, |r| r.bg(cx.theme().list_active))
-                    .when(!is_active, |r| r.hover(|r| r.bg(cx.theme().list_hover)))
-                    .items_center()
-                    .justify_between()
+                let identity = h_flex()
+                    .min_w_0()
                     .gap_2()
-                    .px_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .when(!peer.online, |row| row.opacity(0.6))
-                    .child(style::dot(peer.online, cx))
                     .child(
-                        v_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_semibold()
-                                            .truncate()
-                                            .child(name),
-                                    )
-                                    .when_some(membership, |line, label| {
-                                        line.child(style::accent_tag(label, cx))
-                                    })
-                                    .when(peer.is_sharee_node, |line| {
-                                        line.child(Tag::secondary().small().child("Shared"))
-                                    })
-                                    .when(!peer.online, |line| {
-                                        line.child(Tag::secondary().small().child("Offline"))
-                                    }),
+                        div()
+                            .font_semibold()
+                            .truncate()
+                            .when(!peer.online, |d| d.text_color(cx.theme().muted_foreground))
+                            .child(name),
+                    )
+                    .when(is_active, |r| r.child(style::accent_tag("Active", cx)))
+                    .when_some(membership, |r, label| r.child(style::accent_tag(label, cx)))
+                    .when(peer.is_sharee_node, |r| {
+                        r.child(
+                            Tag::secondary()
+                                .outline()
+                                .xsmall()
+                                .rounded_full()
+                                .child("Shared"),
+                        )
+                    });
+                let details = if row_ctx.compact {
+                    h_flex().gap_3()
+                } else {
+                    v_flex().gap(px(3.))
+                };
+                let details =
+                    details
+                        .flex_1()
+                        .min_w_0()
+                        .child(identity)
+                        .when_some(subtitle, |r, text| {
+                            r.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(style::faint(cx))
+                                    .child(text),
                             )
-                            .when_some(subtitle, |col, text| {
-                                col.child(
-                                    div()
-                                        .text_xs()
-                                        .truncate()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(text),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .child(pin_button)
-                            .child(use_button),
-                    )
+                        });
+                let line = h_flex()
+                    .size_full()
+                    .rounded(px(10.))
+                    .when(is_active, |r| {
+                        r.bg(cx.theme().list_active)
+                            .border_l(px(3.))
+                            .border_color(cx.theme().primary)
+                    })
+                    .when(!is_active, |r| r.hover(|h| h.bg(cx.theme().list_hover)))
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .child(style::dot(peer.online, cx))
+                    .child(details)
+                    .child(pin_button)
+                    .when(!is_active, |r| r.child(use_button));
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .h(style::row_height(row_ctx.compact))
+                    .child(line)
                     .into_any_element()
             }
         }
@@ -782,8 +834,10 @@ impl Render for ExitNodesView {
 
         v_flex()
             .size_full()
-            .p_4()
-            .gap_3()
+            .px(px(24.))
+            .pt(px(24.))
+            .pb(px(16.))
+            .gap(px(16.))
             .child(self.render_quick_actions(state))
             .when(state.daemon == Daemon::Unavailable, |view| {
                 view.child(style::warning(
@@ -820,7 +874,7 @@ impl Render for ExitNodesView {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .gap_3()
+                    .gap(px(16.))
                     .child(self.render_browser_pane(state, store, snapshot, cx))
                     .child(self.render_groups_pane(state, store, snapshot, cx)),
             )

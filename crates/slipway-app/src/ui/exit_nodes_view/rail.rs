@@ -16,7 +16,7 @@ impl ExitNodesView {
             .justify_between()
             .gap_2()
             .child(if self.editor.is_some() {
-                style::heading("Editing group")
+                style::caption("Editing group", cx).text_color(cx.theme().primary)
             } else {
                 style::caption("Groups", cx)
             })
@@ -25,7 +25,7 @@ impl ExitNodesView {
             .when(self.editor.is_none(), |header| {
                 header.child(
                     Button::new("new-group")
-                        .outline()
+                        .ghost()
                         .small()
                         .label("+ New")
                         .disabled(!can_save)
@@ -35,14 +35,17 @@ impl ExitNodesView {
                 )
             });
 
-        let rail = style::card(cx)
-            .flex_none()
-            .min_h_0()
-            .gap_2()
-            .p_3()
-            .child(header);
+        let rail = if self.editor.is_some() {
+            style::card(cx).p(px(16.)).border_2()
+        } else {
+            v_flex()
+        }
+        .flex_none()
+        .min_h_0()
+        .gap_2()
+        .child(header);
         let scroll = v_flex().id("groups-pane-scroll").flex_1().min_h_0().gap_2();
-        let rail = if let Some(draft) = &self.editor {
+        if let Some(draft) = &self.editor {
             rail.w(px(290.))
                 .border_color(cx.theme().primary)
                 .child(
@@ -57,8 +60,8 @@ impl ExitNodesView {
                     .child(self.render_groups_browser(state, store, snapshot, cx))
                     .overflow_y_scrollbar(),
             )
-        };
-        rail.child(self.browser_footer(state, store, cx))
+        }
+        .child(self.browser_footer(state, store, cx))
     }
 
     fn render_groups_browser(
@@ -85,12 +88,10 @@ impl ExitNodesView {
                 .as_deref()
                 .is_some_and(|name| name.eq_ignore_ascii_case(&group.name));
             let resolved = snapshot.map(|snap| group.resolve(snap));
-            let count_text = match &resolved {
-                Some(res) => format!("{}/{} online", res.online.len(), res.total_candidates()),
-                None => format!("{} pinned", group.pinned.len()),
-            };
-            let missing_count = resolved.as_ref().map_or(0, |res| res.missing_pinned.len());
-
+            let summary = std::iter::once(format!("{} pinned", group.pinned.len()))
+                .chain(group.rules.iter().map(|r| r.summary()))
+                .collect::<Vec<_>>()
+                .join(" · ");
             let select_name = group.name.clone();
             let edit = group.clone();
             let delete = group.name.clone();
@@ -107,19 +108,17 @@ impl ExitNodesView {
                 .tooltip(group.name.clone())
                 .flex_1()
                 .min_w_0()
-                .h(px(40.))
+                .h(px(26.))
+                .px_0()
+                .justify_start()
                 .child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .child(div().truncate().font_semibold().child(group.name.clone()))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(count_text),
-                        ),
+                    div()
+                        .truncate()
+                        .font_semibold()
+                        .when(is_selected, |d| d.text_color(cx.theme().primary))
+                        .child(group.name.clone()),
                 )
+                .when(rotating, |b| b.child(style::accent_tag("Rotating", cx)))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.selected_group = Some(select_name.clone());
                     cx.notify();
@@ -160,12 +159,28 @@ impl ExitNodesView {
                         row.hover(|r| r.bg(cx.theme().list_hover))
                     })
                     .child(buttons)
-                    .when(rotating, |row| row.child(style::accent_tag("Rotating", cx)))
-                    .when(missing_count > 0, |row| {
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(summary),
+                    )
+                    .when_some(resolved, |row, res| {
+                        let missing = res.missing_pinned.len();
                         row.child(
-                            Tag::warning()
-                                .xsmall()
-                                .child(format!("{missing_count} missing pins")),
+                            h_flex()
+                                .gap_1()
+                                .text_size(px(11.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(style::dot(true, cx))
+                                .child(format!("{} online", res.online.len()))
+                                .child(style::dot(false, cx))
+                                .child(format!("{} offline", res.offline.len()))
+                                .when(missing > 0, |r| {
+                                    r.child(style::dot(false, cx).bg(cx.theme().warning))
+                                        .child(format!("{missing} missing"))
+                                }),
                         )
                     }),
             );
@@ -354,29 +369,40 @@ impl ExitNodesView {
                 resolved.offline.len()
             )
         });
-        v_flex().gap_1().children(preview).child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(
-                    Button::new("cancel-group")
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.editor = None;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("save-group")
-                        .primary()
-                        .small()
-                        .label("Save")
-                        .disabled(!self.config.read(cx).can_save())
-                        .on_click(cx.listener(|view, _, _, cx| view.save_editor(cx))),
-                ),
-        )
+        h_flex()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_2()
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(11.))
+                    .text_color(cx.theme().muted_foreground)
+                    .children(preview),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-group")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.editor = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("save-group")
+                            .primary()
+                            .small()
+                            .label("Save")
+                            .disabled(!self.config.read(cx).can_save())
+                            .on_click(cx.listener(|view, _, _, cx| view.save_editor(cx))),
+                    ),
+            )
     }
 
     fn render_group_editor(
@@ -436,7 +462,7 @@ impl ExitNodesView {
                     )
                     .child(div().flex_1().truncate().child(label.to_owned()))
                     .when(missing, |r| {
-                        r.child(Tag::warning().xsmall().child("Missing"))
+                        r.child(Tag::warning().xsmall().child("Missing pin"))
                     })
                     .child(
                         Button::new(("draft-remove-pin", index))
@@ -503,6 +529,7 @@ impl ExitNodesView {
         v_flex()
             .gap_2()
             .flex_none()
+            .child(style::caption("Name", cx))
             .child(style::input(&self.editor_name, cx).small())
             .when_some(draft.error.as_ref(), |col, message| {
                 col.child(style::error(cx, "group-editor-error", message.clone()))
@@ -517,13 +544,35 @@ impl ExitNodesView {
                     .border_color(cx.theme().border)
                     .rounded(px(10.))
                     .child(
-                        Select::new(&self.rule_kind)
-                            .small()
-                            .accessibility_label("Rule kind"),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().w(px(100.)).child(
+                                    Select::new(&self.rule_kind)
+                                        .small()
+                                        .accessibility_label("Rule kind"),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(style::input(&self.rule_country, cx).small()),
+                            ),
                     )
-                    .child(style::input(&self.rule_country, cx).small())
-                    .child(style::input(&self.rule_city, cx).small())
-                    .child(style::input(&self.rule_tags, cx).small())
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(style::input(&self.rule_city, cx).small()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(style::input(&self.rule_tags, cx).small()),
+                            ),
+                    )
                     .child(add_rule_button),
             )
     }

@@ -11,10 +11,10 @@ in from any screen. In **Tailnet**, search devices by name, address, OS, or
 tag. Click an address to copy it. Hover over **IPv6** to see the full
 address, or click to copy it.
 
-In **Exit nodes**, **All** lists your own nodes, nodes shared with you, and
+In **Exit Nodes**, **All** lists your own nodes, nodes shared with you, and
 Mullvad servers grouped by location. Select a group on the right to pin
 nodes to it, or edit its name, pins, and rules with the pencil. **Rotation
-& settings** can switch within a group at an interval (like `1h 30m`) or on
+& Settings** can switch within a group at an interval (like `1h 30m`) or on
 a five-field cron schedule in local time.
 
 Under **Appearance**, Slipway follows the system theme by default. Choose
@@ -77,7 +77,7 @@ schedule. The menu also lets you connect or disconnect and rotate now.
 
 The Slipway tray icon is gray when disconnected, green when connected, and
 blue when using an exit node. Orange means a warning. Hover for details.
-If you turn off **Show tray icon** in **Rotation & settings**,
+If you turn off **Show tray icon** in **Rotation & Settings**,
 closing the window quits Slipway, and rotation stops with it.
 
 **Start Slipway at login** launches Slipway minimized to the tray when you
