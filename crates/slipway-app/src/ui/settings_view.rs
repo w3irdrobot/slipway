@@ -1,5 +1,7 @@
 //! Rotation controls share the same config and controller as the tray.
 
+use std::time::Duration;
+
 use super::{Choice, Tailnet, style};
 use crate::state::{TailnetState, device_name};
 use crate::{autostart, config_store::ConfigStore, state::Action};
@@ -16,7 +18,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
+    SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    rems,
 };
 use jiff::Timestamp;
 use slipway_core::config::{Appearance, RotationConfig, RotationStrategy, SlipwayConfig};
@@ -66,6 +69,7 @@ pub struct SettingsView {
     tailnet: Tailnet,
     config: Entity<ConfigStore>,
     schedule: Entity<InputState>,
+    saved_feedback: Option<Task<()>>,
     group: Entity<SelectState<Vec<GroupOption>>>,
     strategy: Entity<SelectState<Strategies>>,
     autostart: bool,
@@ -217,7 +221,12 @@ impl SettingsView {
                 });
                 cx.notify();
             }),
-            cx.subscribe(&schedule, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&schedule, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.saved_feedback = None;
+                    cx.notify();
+                }
+            }),
         ];
         let login = autostart::entry().and_then(|path| Ok(autostart::enabled(&path)?));
         Self {
@@ -226,6 +235,7 @@ impl SettingsView {
             tailnet,
             config,
             schedule,
+            saved_feedback: None,
             group,
             strategy,
             _subscriptions: subscriptions,
@@ -237,14 +247,33 @@ impl SettingsView {
         with_schedule(self.config.read(cx).config().rotation.clone(), raw.trim())
     }
 
-    fn save(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut SlipwayConfig)) {
-        self.config.update(cx, |store, cx| {
-            if let Err(error) = store.edit_settings(change) {
-                log::warn!("Cannot update settings: {error}");
-            }
+    fn save(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut SlipwayConfig)) -> bool {
+        let result = self.config.update(cx, |store, cx| {
+            let result = store.edit_settings(change);
             cx.notify();
+            result
         });
         cx.notify();
+        if let Err(error) = result {
+            log::warn!("Cannot update settings: {error}");
+            return false;
+        }
+        true
+    }
+
+    fn save_schedule(&mut self, draft: RotationConfig, cx: &mut Context<Self>) {
+        self.saved_feedback = None;
+        if !self.save(cx, |settings| settings.rotation = draft) {
+            return;
+        }
+        let timer = cx.background_executor().timer(Duration::from_secs(2));
+        self.saved_feedback = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |view, cx| {
+                view.saved_feedback = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn rotation_status(&self, store: &ConfigStore, cx: &Context<Self>) -> Div {
@@ -270,7 +299,11 @@ impl SettingsView {
             .gap_2()
             .rounded(px(10.))
             .p_3()
-            .bg(cx.theme().list_active)
+            .bg(if super::connected(state) {
+                cx.theme().list_active
+            } else {
+                style::warning_soft(cx)
+            })
             .child(style::fact(
                 "Next rotation",
                 schedule_status(rotation, state),
@@ -279,7 +312,6 @@ impl SettingsView {
             .child(style::fact("Last switch", last, cx))
             .child(
                 Button::new("pause-rotation")
-                    .outline()
                     .disabled(!rotation.enabled)
                     .label(pause_label(rotation, state))
                     .on_click(move |_, _, _| {
@@ -288,7 +320,6 @@ impl SettingsView {
             )
             .child(
                 Button::new("rotate-now")
-                    .outline()
                     .label("Rotate now")
                     .disabled(!store.can_save() || state.operator_required)
                     .on_click(move |_, _, _| {
@@ -352,11 +383,16 @@ impl SettingsView {
             .child(
                 Button::new("apply-schedule")
                     .primary()
-                    .label("Save schedule")
+                    .min_w(rems(8.))
+                    .label(if self.saved_feedback.is_some() {
+                        "Saved"
+                    } else {
+                        "Save schedule"
+                    })
                     .disabled(!store.can_save() || preview.is_err())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.save(cx, |s| s.rotation = draft.clone())
-                    })),
+                    .on_click(
+                        cx.listener(move |view, _, _, cx| view.save_schedule(draft.clone(), cx)),
+                    ),
             )
     }
 
@@ -442,7 +478,7 @@ impl SettingsView {
             .checked(store.config().tray_enabled)
             .disabled(!store.can_save())
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                view.save(cx, |s| s.tray_enabled = *enabled)
+                view.save(cx, |s| s.tray_enabled = *enabled);
             }));
         let login = Switch::new("autostart")
             .accessibility_label("Start Slipway at login")
@@ -483,7 +519,7 @@ impl SettingsView {
             (Appearance::Dark, "Dark"),
         ];
         let theme = TabBar::new("theme")
-            .segmented()
+            .pill()
             .children(themes.map(|(_, label)| Tab::new().label(label).disabled(!store.can_save())))
             .selected_index(
                 themes
@@ -499,13 +535,13 @@ impl SettingsView {
             .checked(settings.compact_lists)
             .disabled(!store.can_save())
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                view.save(cx, |s| s.compact_lists = *enabled)
+                view.save(cx, |s| s.compact_lists = *enabled);
             }));
         section("Appearance", cx)
             .child(row(
                 "Theme",
                 "System follows your Plasma light/dark setting.",
-                div().w(rems(14.)).child(theme),
+                div().w(rems(15.)).rounded(px(10.)).bg(cx.theme().sidebar).child(theme),
                 cx,
             ))
             .child(row(
@@ -524,21 +560,21 @@ impl SettingsView {
             .checked(prefs.enabled)
             .disabled(!store.can_save())
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                view.save(cx, |s| s.notifications.enabled = *enabled)
+                view.save(cx, |s| s.notifications.enabled = *enabled);
             }));
         let failure = Switch::new("failure")
             .accessibility_label("Errors and skipped rotations")
             .checked(prefs.on_failure)
             .disabled(disabled)
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                view.save(cx, |s| s.notifications.on_failure = *enabled)
+                view.save(cx, |s| s.notifications.on_failure = *enabled);
             }));
         let success = Switch::new("success")
             .accessibility_label("Successful rotations")
             .checked(prefs.on_rotation)
             .disabled(disabled)
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
-                view.save(cx, |s| s.notifications.on_rotation = *enabled)
+                view.save(cx, |s| s.notifications.on_rotation = *enabled);
             }));
 
         style::card(cx)
@@ -593,6 +629,35 @@ impl Render for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn schedule_confirmation_only_follows_a_successful_write(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = cx.new(|_| ConfigStore::load_from(path.clone()));
+        let tailnet = Tailnet {
+            state: cx.new(|_| TailnetState::default()),
+            actions: async_channel::unbounded().0,
+        };
+        let (view, cx) =
+            cx.add_window_view(|window, cx| SettingsView::new(tailnet, config, window, cx));
+        view.update(cx, |view, cx| view.save_schedule(view.draft(cx), cx));
+        assert!(path.is_file());
+        assert!(view.read_with(cx, |view, _| view.saved_feedback.is_some()));
+        cx.executor().advance_clock(Duration::from_secs(3));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.saved_feedback.is_none()));
+
+        // Replacing the file with a directory makes the next atomic rename fail.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        view.update(cx, |view, cx| {
+            view.save_schedule(view.draft(cx), cx);
+            assert!(view.config.read(cx).save_error().is_some());
+            assert!(view.saved_feedback.is_none());
+        });
+    }
 
     #[gpui::test]
     fn rotation_select_sits_centered_at_the_right_edge(cx: &mut gpui::TestAppContext) {
