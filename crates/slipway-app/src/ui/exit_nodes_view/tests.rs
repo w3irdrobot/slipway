@@ -87,6 +87,51 @@ mod layout {
     }
 
     #[gpui::test]
+    fn country_autocomplete_inserts_the_code_and_clears_between_rules(cx: &mut TestAppContext) {
+        let (view, cx, _dir) = window_with_exit_nodes(cx);
+        let mut snapshot = tests::snapshot(BackendState::Running);
+        snapshot.peers = vec![
+            super::mullvad_exit("cl", "cl-scl", "Chile", "CL", "Santiago", 0, true),
+            super::mullvad_exit("ch", "ch-zrh", "Switzerland", "CH", "Zurich", 0, true),
+        ];
+        view.update_in(cx, |view, window, cx| {
+            view.tailnet.state.update(cx, |state, cx| {
+                state.daemon = Daemon::Ready(snapshot.into());
+                cx.notify();
+            });
+            view.start_new_group(window, cx);
+            view.rule_country
+                .update(cx, |input, cx| input.focus(window, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("sWi");
+        view.update_in(cx, |view, window, cx| {
+            view.add_rule(window, cx);
+            let draft = view.editor.as_ref().unwrap();
+            assert!(draft.invalid_country);
+            assert!(draft.rules.is_empty());
+            assert_eq!(view.rule_country.read(cx).value().as_ref(), "sWi");
+        });
+
+        for (query, code) in [("tz", "CH"), ("ch", "CH"), ("chi", "CL")] {
+            cx.simulate_input(query);
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            view.update_in(cx, |view, window, cx| {
+                assert!(!view.editor.as_ref().unwrap().invalid_country);
+                assert_eq!(view.rule_country.read(cx).value().as_ref(), code);
+                view.add_rule(window, cx);
+                let rule = view.editor.as_ref().unwrap().rules.last().unwrap();
+                assert_eq!(rule.country_code.as_deref(), Some(code));
+                assert!(view.rule_country.read(cx).value().is_empty());
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
     fn large_list_keeps_its_viewport_and_updates_scroll_extent_when_compacted(
         cx: &mut TestAppContext,
     ) {

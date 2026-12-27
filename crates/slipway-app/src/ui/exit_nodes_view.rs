@@ -1,6 +1,9 @@
 //! Virtualized exit node browser and group editor.
+mod country;
 mod model;
 mod rail;
+
+use country::CountrySuggestions;
 use model::{
     BrowserRow, BrowserScope, GroupDraft, LocationChoice, ScopeCounts, build_browser, node_subtitle,
 };
@@ -17,6 +20,7 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, InputState},
     label::Label,
+    list::ListState,
     scroll::Scrollbar,
     switch::Switch,
     tag::Tag,
@@ -97,11 +101,12 @@ pub(super) struct ExitNodesView {
     editor: Option<GroupDraft>,
     editor_name: Entity<InputState>,
     rule_country: Entity<InputState>,
+    country_suggestions: Entity<ListState<CountrySuggestions>>,
     rule_city: Entity<InputState>,
     rule_tags: Entity<InputState>,
     copied_operator: bool,
     copy_timer: Option<Task<()>>,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 8],
 }
 
 impl ExitNodesView {
@@ -131,7 +136,10 @@ impl ExitNodesView {
             SelectState::new(kinds, None, window, cx)
         });
         let editor_name = cx.new(|cx| InputState::new(window, cx).placeholder("Group name"));
-        let rule_country = cx.new(|cx| InputState::new(window, cx).placeholder("Country code"));
+        let rule_country =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Country name or code"));
+        let suggestions = CountrySuggestions::new(cx.weak_entity());
+        let country_suggestions = cx.new(|cx| ListState::new(suggestions, window, cx));
         let rule_city = cx.new(|cx| InputState::new(window, cx).placeholder("City"));
         let rule_tags = cx.new(|cx| InputState::new(window, cx).placeholder("Tags"));
 
@@ -189,6 +197,15 @@ impl ExitNodesView {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&rule_country, |view, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Some(draft) = view.editor.as_mut()
+                    && draft.invalid_country
+                {
+                    draft.invalid_country = false;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&editor_name, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -211,6 +228,7 @@ impl ExitNodesView {
             editor: None,
             editor_name,
             rule_country,
+            country_suggestions,
             rule_city,
             rule_tags,
             copied_operator: false,

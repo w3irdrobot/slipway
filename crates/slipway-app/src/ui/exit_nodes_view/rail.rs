@@ -402,6 +402,28 @@ impl ExitNodesView {
             )
     }
 
+    pub(super) fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.editor.as_mut() else {
+            return;
+        };
+        let country = self.rule_country.read(cx).value();
+        let Some(code) = model::rule_country_code(&country, &self.locations[0]) else {
+            draft.invalid_country = true;
+            self.rule_country
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+            return;
+        };
+        draft.invalid_country = false;
+        draft.add_rule(
+            code,
+            &self.rule_city.read(cx).value(),
+            &self.rule_tags.read(cx).value(),
+        );
+        self.clear_rule_inputs(window, cx);
+        cx.notify();
+    }
+
     fn render_group_editor(
         &self,
         draft: &GroupDraft,
@@ -412,16 +434,7 @@ impl ExitNodesView {
             .outline()
             .small()
             .label("Add rule")
-            .on_click(cx.listener(|view, _, window, cx| {
-                let country = view.rule_country.read(cx).value().to_string();
-                let city = view.rule_city.read(cx).value().to_string();
-                let tags = view.rule_tags.read(cx).value().to_string();
-                if let Some(draft) = view.editor.as_mut() {
-                    draft.add_rule(&country, &city, &tags);
-                }
-                view.clear_rule_inputs(window, cx);
-                cx.notify();
-            }));
+            .on_click(cx.listener(|view, _, window, cx| view.add_rule(window, cx)));
 
         let help =
             "Pinned nodes are always members. Use the pins in the browser to add or remove them.";
@@ -541,13 +554,18 @@ impl ExitNodesView {
                     .border_color(cx.theme().border)
                     .rounded(px(10.))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().w(rems(7.)).h_8().child(
-                                Select::new(&self.rule_kind).accessibility_label("Rule kind"),
-                            ))
-                            .child(div().flex_1().child(style::input(&self.rule_country, cx))),
+                        div()
+                            .h_8()
+                            .child(Select::new(&self.rule_kind).accessibility_label("Rule kind")),
                     )
+                    .child(style::input(&self.rule_country, cx).list(&self.country_suggestions))
+                    .when(draft.invalid_country, |form| {
+                        form.child(style::error(
+                            cx,
+                            "rule-country-error",
+                            "Choose a country or enter a two-letter code.",
+                        ))
+                    })
                     .child(
                         h_flex()
                             .gap_2()

@@ -40,6 +40,7 @@ pub(super) struct GroupDraft {
     pub(super) pinned: Vec<PinnedNode>,
     pub(super) rules: Vec<GroupRule>,
     pub(super) new_rule_kind: RuleKind,
+    pub(super) invalid_country: bool,
     pub(super) error: Option<String>,
 }
 
@@ -50,6 +51,7 @@ impl GroupDraft {
             pinned: Vec::new(),
             rules: Vec::new(),
             new_rule_kind: RuleKind::Mullvad,
+            invalid_country: false,
             error: None,
         }
     }
@@ -60,6 +62,7 @@ impl GroupDraft {
             pinned: group.pinned.clone(),
             rules: group.rules.clone(),
             new_rule_kind: RuleKind::Mullvad,
+            invalid_country: false,
             error: None,
         }
     }
@@ -104,6 +107,39 @@ impl GroupDraft {
 pub(super) struct LocationChoice {
     pub name: String,
     pub code: String,
+}
+
+pub(super) fn matching_countries(countries: &[LocationChoice], query: &str) -> Vec<LocationChoice> {
+    let query = query.trim().to_lowercase();
+    let mut matches: Vec<_> = countries
+        .iter()
+        .filter(|country| {
+            !country.code.is_empty()
+                && (country.name.to_lowercase().contains(&query)
+                    || country.code.to_lowercase().starts_with(&query))
+        })
+        .cloned()
+        .collect();
+    // For "ch", offer Switzerland before Chile.
+    matches.sort_by_key(|country| !country.code.eq_ignore_ascii_case(&query));
+    matches
+}
+
+/// A typed name needs the same code as a selection. Allow manual codes
+/// even when there are no exit nodes for that country in this snapshot.
+pub(super) fn rule_country_code<'a>(
+    input: &'a str,
+    countries: &'a [LocationChoice],
+) -> Option<&'a str> {
+    let input = input.trim();
+    if input.is_empty() || (input.len() == 2 && input.bytes().all(|b| b.is_ascii_alphabetic())) {
+        return Some(input);
+    }
+    let name = input.to_lowercase();
+    countries
+        .iter()
+        .find(|country| !country.code.is_empty() && country.name.to_lowercase() == name)
+        .map(|country| country.code.as_str())
 }
 
 /// Search by the displayed place or its code without adding duplicate menu entries.
@@ -578,6 +614,18 @@ mod tests {
             parse_tags_input("tag:exit, tag:prod  TAG:EXIT , "),
             vec!["tag:exit", "tag:prod"]
         );
+    }
+
+    #[test]
+    fn rule_country_accepts_names_manual_codes_and_blank_but_not_partial_names() {
+        let countries = [LocationChoice {
+            name: "Switzerland".into(),
+            code: "CH".into(),
+        }];
+        assert_eq!(rule_country_code(" switzerland ", &countries), Some("CH"));
+        assert_eq!(rule_country_code("Switz", &countries), None);
+        assert_eq!(rule_country_code(" us ", &[]), Some("us"));
+        assert_eq!(rule_country_code(" ", &[]), Some(""));
     }
 
     #[test]
