@@ -2,15 +2,18 @@
 use super::{ExitNodesView, LocationChoice, model};
 use gpui_kit::component::{
     IndexPath,
-    list::{ListDelegate, ListItem, ListState},
+    list::{ListDelegate, ListEvent, ListItem, ListState},
     select::SelectItem as _,
 };
-use gpui_kit::{App, Context, ParentElement as _, Styled as _, Task, WeakEntity, Window};
+use gpui_kit::{
+    App, Context, MouseButton, ParentElement as _, Styled as _, Task, WeakEntity, Window,
+};
 
 pub(super) struct CountrySuggestions {
     view: WeakEntity<ExitNodesView>,
     matches: Vec<LocationChoice>,
     selected: Option<IndexPath>,
+    accepted: Option<LocationChoice>,
 }
 
 impl CountrySuggestions {
@@ -19,7 +22,30 @@ impl CountrySuggestions {
             view,
             matches: Vec::new(),
             selected: None,
+            accepted: None,
         }
+    }
+
+    fn accept(&mut self, ix: IndexPath, window: &mut Window, cx: &mut App) {
+        let Some(country) = self.matches.get(ix.row) else {
+            return;
+        };
+        if let Some(view) = self.view.upgrade() {
+            let input = view.read(cx).rule_country.clone();
+            self.accepted = Some(country.clone());
+            input.update(cx, |state, cx| {
+                state.replace_all(country.title(), window, cx)
+            });
+        }
+    }
+
+    pub(super) fn rule_code<'a>(
+        &'a self,
+        input: &'a str,
+        countries: &'a [LocationChoice],
+    ) -> Option<&'a str> {
+        // Keep the selection usable if the next snapshot loses that country.
+        model::rule_country_code(input, self.accepted.iter().chain(countries))
     }
 }
 
@@ -49,14 +75,24 @@ impl ListDelegate for CountrySuggestions {
         &mut self,
         ix: IndexPath,
         _: &mut Window,
-        _: &mut Context<ListState<Self>>,
+        cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let title = self.matches.get(ix.row)?.title();
         Some(
             ListItem::new(ix.row)
                 .accessibility_label(title.clone())
                 .text_sm()
-                .child(title),
+                .child(title)
+                // Commit before a blur or redraw can dismiss the popup on release.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |list, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        list.delegate_mut().accept(ix, window, cx);
+                        cx.emit(ListEvent::Confirm(ix));
+                    }),
+                ),
         )
     }
 
@@ -70,14 +106,8 @@ impl ListDelegate for CountrySuggestions {
     }
 
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
-        let Some(country) = self.selected.and_then(|ix| self.matches.get(ix.row)) else {
-            return;
-        };
-        if let Some(view) = self.view.upgrade() {
-            let input = view.read(cx).rule_country.clone();
-            input.update(cx, |state, cx| {
-                state.replace_all(country.code.clone(), window, cx)
-            });
+        if let Some(ix) = self.selected {
+            self.accept(ix, window, cx);
         }
     }
 }

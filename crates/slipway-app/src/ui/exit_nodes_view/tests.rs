@@ -87,7 +87,83 @@ mod layout {
     }
 
     #[gpui::test]
-    fn country_autocomplete_inserts_the_code_and_clears_between_rules(cx: &mut TestAppContext) {
+    fn clicking_a_country_suggestion_fills_the_rule(cx: &mut TestAppContext) {
+        use crate::ui::{Shell, ShellTab, WINDOW_SIZE};
+        use gpui::{Modifiers, MouseButton};
+        cx.update(style::init);
+        let dir = tempfile::tempdir().unwrap();
+        let config = cx.new(|_| ConfigStore::load_from(dir.path().join("config.toml")));
+        let mut snapshot = tests::snapshot(BackendState::Running);
+        snapshot.peers = vec![
+            super::mullvad_exit("cl", "cl-scl", "Chile", "CL", "Santiago", 0, true),
+            super::mullvad_exit("ch", "ch-zrh", "Switzerland", "CH", "Zurich", 0, true),
+        ];
+        let tailnet = Tailnet {
+            state: cx.new(|_| TailnetState {
+                daemon: Daemon::Ready(snapshot.into()),
+                ..TailnetState::default()
+            }),
+            actions: async_channel::unbounded().0,
+        };
+        let mut view = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let shell = cx.new(|cx| {
+                let mut shell = Shell::new(tailnet, config, window, cx);
+                shell.tab = ShellTab::ExitNodes;
+                view = Some(shell.exit_nodes.clone());
+                shell
+            });
+            gpui_kit::base::Root::new(shell, window, cx)
+        });
+        let view = view.unwrap();
+        cx.simulate_resize(WINDOW_SIZE);
+        view.update_in(cx, |view, window, cx| view.start_new_group(window, cx));
+        cx.run_until_parked();
+        let input = view.read_with(cx, |view, _| view.rule_country.clone());
+        let field = input.read_with(cx, |input, _| input.input_bounds());
+        cx.simulate_click(field.center(), Modifiers::default());
+        cx.simulate_input("c");
+        cx.run_until_parked();
+        let popup = view.read_with(cx, |view, cx| {
+            view.country_suggestions.read(cx).scroll_handle().bounds()
+        });
+        assert!(popup.size.height > px(0.));
+        let target = gpui::point(popup.center().x, popup.top() + popup.size.height * 0.75);
+        cx.simulate_mouse_move(target, None, Modifiers::default());
+        cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
+        assert_eq!(
+            input.read_with(cx, |input, _| input.value()).as_ref(),
+            "Switzerland (CH)"
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+
+        // A snapshot refresh between selection and Add rule can remove the suggestion.
+        view.update(cx, |view, cx| {
+            view.tailnet.state.update(cx, |state, cx| {
+                state.daemon = Daemon::Ready(tests::snapshot(BackendState::Running).into());
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(
+                view.rule_country.read(cx).value().as_ref(),
+                "Switzerland (CH)"
+            );
+            assert!(view.locations[0].is_empty());
+            view.add_rule(window, cx);
+            assert_eq!(
+                view.editor.as_ref().unwrap().rules[0]
+                    .country_code
+                    .as_deref(),
+                Some("CH")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn country_autocomplete_confirms_with_enter_and_clears_between_rules(cx: &mut TestAppContext) {
         let (view, cx, _dir) = window_with_exit_nodes(cx);
         let mut snapshot = tests::snapshot(BackendState::Running);
         snapshot.peers = vec![
@@ -113,7 +189,11 @@ mod layout {
             assert_eq!(view.rule_country.read(cx).value().as_ref(), "sWi");
         });
 
-        for (query, code) in [("tz", "CH"), ("ch", "CH"), ("chi", "CL")] {
+        for (query, label, code) in [
+            ("tz", "Switzerland (CH)", "CH"),
+            ("ch", "Switzerland (CH)", "CH"),
+            ("chi", "Chile (CL)", "CL"),
+        ] {
             cx.simulate_input(query);
             cx.run_until_parked();
             cx.simulate_keystrokes("down");
@@ -121,7 +201,7 @@ mod layout {
             cx.run_until_parked();
             view.update_in(cx, |view, window, cx| {
                 assert!(!view.editor.as_ref().unwrap().invalid_country);
-                assert_eq!(view.rule_country.read(cx).value().as_ref(), code);
+                assert_eq!(view.rule_country.read(cx).value().as_ref(), label);
                 view.add_rule(window, cx);
                 let rule = view.editor.as_ref().unwrap().rules.last().unwrap();
                 assert_eq!(rule.country_code.as_deref(), Some(code));

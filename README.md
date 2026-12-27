@@ -15,8 +15,9 @@ In **Exit Nodes**, **All** lists your own nodes, nodes shared with you, and
 Mullvad servers grouped by location. Select a group on the right to pin
 nodes to it, or edit its name, pins, and rules with the pencil. When
 adding a rule, type a country name or code and pick a suggestion with a
-click or **↓** then **Enter**. You can also enter a two-letter code directly
-or leave the field blank to match any country.
+click or **↓** then **Enter**. The field shows the name and code, like
+`Switzerland (CH)`, and the rule saves `CH`. You can also enter a two-letter
+code directly or leave the field blank to match any country.
 
 **Rotation & Settings** can switch within a group at an interval (like
 `1h 30m`) or on a five-field cron schedule in local time.

@@ -53,11 +53,7 @@ type RuleKinds = Vec<Choice<RuleKind>>;
 impl SelectItem for LocationChoice {
     type Value = String;
     fn title(&self) -> gpui_kit::SharedString {
-        if self.code.is_empty() || self.code == self.name {
-            self.name.clone().into()
-        } else {
-            format!("{} ({})", self.name, self.code).into()
-        }
+        self.label().into()
     }
     fn value(&self) -> &String {
         &self.name

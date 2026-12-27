@@ -109,6 +109,16 @@ pub(super) struct LocationChoice {
     pub code: String,
 }
 
+impl LocationChoice {
+    pub(super) fn label(&self) -> String {
+        if self.code.is_empty() || self.code == self.name {
+            self.name.clone()
+        } else {
+            format!("{} ({})", self.name, self.code)
+        }
+    }
+}
+
 pub(super) fn matching_countries(countries: &[LocationChoice], query: &str) -> Vec<LocationChoice> {
     let query = query.trim().to_lowercase();
     let mut matches: Vec<_> = countries
@@ -129,7 +139,7 @@ pub(super) fn matching_countries(countries: &[LocationChoice], query: &str) -> V
 /// even when there are no exit nodes for that country in this snapshot.
 pub(super) fn rule_country_code<'a>(
     input: &'a str,
-    countries: &'a [LocationChoice],
+    countries: impl IntoIterator<Item = &'a LocationChoice>,
 ) -> Option<&'a str> {
     let input = input.trim();
     if input.is_empty() || (input.len() == 2 && input.bytes().all(|b| b.is_ascii_alphabetic())) {
@@ -137,8 +147,11 @@ pub(super) fn rule_country_code<'a>(
     }
     let name = input.to_lowercase();
     countries
-        .iter()
-        .find(|country| !country.code.is_empty() && country.name.to_lowercase() == name)
+        .into_iter()
+        .find(|country| {
+            !country.code.is_empty()
+                && (country.name.to_lowercase() == name || country.label().to_lowercase() == name)
+        })
         .map(|country| country.code.as_str())
 }
 
@@ -623,6 +636,11 @@ mod tests {
             code: "CH".into(),
         }];
         assert_eq!(rule_country_code(" switzerland ", &countries), Some("CH"));
+        assert_eq!(
+            rule_country_code(" Switzerland (CH) ", &countries),
+            Some("CH")
+        );
+        assert_eq!(rule_country_code("Switzerland (CL)", &countries), None);
         assert_eq!(rule_country_code("Switz", &countries), None);
         assert_eq!(rule_country_code(" us ", &[]), Some("us"));
         assert_eq!(rule_country_code(" ", &[]), Some(""));

@@ -407,7 +407,12 @@ impl ExitNodesView {
             return;
         };
         let country = self.rule_country.read(cx).value();
-        let Some(code) = model::rule_country_code(&country, &self.locations[0]) else {
+        let code = self
+            .country_suggestions
+            .read(cx)
+            .delegate()
+            .rule_code(&country, &self.locations[0]);
+        let Some(code) = code else {
             draft.invalid_country = true;
             self.rule_country
                 .update(cx, |input, cx| input.focus(window, cx));
