@@ -91,7 +91,6 @@ pub(super) struct ExitNodesView {
     city_filter: Entity<LocationSelect>,
     locations: [Vec<LocationChoice>; 2],
     rule_kind: Entity<SelectState<RuleKinds>>,
-    member_scroll: VirtualListScrollHandle,
     browser_scroll: VirtualListScrollHandle,
     selected_group: Option<String>,
     editor: Option<GroupDraft>,
@@ -216,7 +215,6 @@ impl ExitNodesView {
             search,
             locations,
             rule_kind,
-            member_scroll: VirtualListScrollHandle::new(),
             country_filter,
             city_filter,
             browser_scroll: VirtualListScrollHandle::new(),
@@ -341,9 +339,11 @@ impl ExitNodesView {
         cx.notify();
     }
 
-    fn remove_pin(&mut self, group_name: &str, node_id: &NodeId, cx: &mut Context<Self>) {
-        let _ = self.edit_config(cx, |store| store.remove_pin(group_name, node_id));
-        cx.notify();
+    fn remove_draft_pin(&mut self, node_id: &NodeId, cx: &mut Context<Self>) {
+        if let Some(draft) = self.editor.as_mut() {
+            draft.pinned.retain(|entry| &entry.node_id != node_id);
+            cx.notify();
+        }
     }
 
     fn reload_config(&mut self, cx: &mut Context<Self>) {

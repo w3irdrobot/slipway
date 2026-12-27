@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use log::error;
 use slipway_core::config::{self, SlipwayConfig};
 use slipway_core::groups::{ExitNodeGroup, PinnedNode};
-use slipway_core::tailscale::NodeId;
 
 pub struct ConfigStore {
     actions: Option<async_channel::Sender<crate::state::Action>>,
@@ -268,29 +267,6 @@ impl ConfigStore {
         Ok(now_pinned)
     }
 
-    pub fn remove_pin(&mut self, group_name: &str, node_id: &NodeId) -> Result<(), String> {
-        self.ensure_writable()?;
-
-        let target_key = group_name.trim().to_ascii_lowercase();
-        let previous = self.config.clone();
-        let Some(group) = self
-            .config
-            .exit_node_groups
-            .iter_mut()
-            .find(|entry| entry.name.trim().to_ascii_lowercase() == target_key)
-        else {
-            return Ok(());
-        };
-        group.pinned.retain(|pin| &pin.node_id != node_id);
-
-        if let Err(err) = self.persist() {
-            self.config = previous;
-            self.save_error = Some(err.clone());
-            return Err(err);
-        }
-        Ok(())
-    }
-
     fn ensure_writable(&self) -> Result<(), String> {
         if self.can_save() {
             return Ok(());
@@ -317,6 +293,7 @@ mod tests {
     use std::fs;
 
     use slipway_core::groups::{GroupRule, RuleKind};
+    use slipway_core::tailscale::NodeId;
 
     use super::*;
 
@@ -398,9 +375,7 @@ mod tests {
         assert!(store.config().exit_node_groups[0].pinned.is_empty());
 
         store.toggle_pin("Mullvad CH", home_pin).unwrap();
-        store
-            .remove_pin("Mullvad CH", &NodeId::new("nHome"))
-            .unwrap();
+        store.save_group(Some("Mullvad CH"), swiss.clone()).unwrap();
         assert!(store.config().exit_node_groups[0].pinned.is_empty());
 
         let mut renamed = swiss;

@@ -376,11 +376,21 @@ mod config_observers {
 
     #[gpui::test]
     fn removing_a_missing_pin_notifies_config_observers(cx: &mut TestAppContext) {
-        let mut fixture = fixture(cx, &[group("Home", &["gone"])]);
+        let home = group("Home", &["gone", "keep"]);
+        let mut fixture = fixture(cx, std::slice::from_ref(&home));
+        fixture.view.update_in(fixture.cx, |view, window, cx| {
+            view.start_edit_group(&home, window, cx);
+        });
 
-        let removed = fixture
-            .notifications_from(|view, cx| view.remove_pin("Home", &NodeId::new("gone"), cx));
-        assert_eq!(removed, 1);
+        let edited = fixture.notifications_from(|view, cx| {
+            view.remove_draft_pin(&NodeId::new("gone"), cx);
+        });
+        assert_eq!(edited, 0);
+        let saved = fixture.notifications_from(|view, cx| view.save_editor(cx));
+        assert_eq!(saved, 1);
+        fixture.config.read_with(fixture.cx, |store, _| {
+            assert_eq!(store.config().exit_node_groups[0].pinned, &home.pinned[1..]);
+        });
     }
 
     #[gpui::test]
