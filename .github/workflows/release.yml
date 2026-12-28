@@ -1,0 +1,190 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Pinned Fedora 45 multi-arch manifest digest (linux/amd64 selected below).
+  FEDORA_IMAGE: registry.fedoraproject.org/fedora:45@sha256:41860454cf28c8c6a5b4196c2c828efecd5dec39ece2969a295dbb700d11895c
+
+jobs:
+  release-rpm:
+    name: Build, sign, and attest Fedora 45 RPM
+    runs-on: ubuntu-24.04
+    # Gated GitHub Environment: scope RPM_GPG_PRIVATE_KEY (and optional
+    # RPM_GPG_PASSPHRASE / RPM_GPG_FINGERPRINT) to this workflow and restrict
+    # deployment tags to v* in repository settings.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag and workspace version
+        id: version
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "Release tag '$TAG_NAME' must match vMAJOR.MINOR.PATCH (optional -prerelease)." >&2
+            exit 1
+          fi
+
+          TAG_VERSION="${TAG_NAME#v}"
+          CARGO_VERSION="$(awk '
+            /^\[workspace\.package\]/ { in_section = 1; next }
+            /^\[/ { in_section = 0 }
+            in_section && /^version[[:space:]]*=/ {
+              gsub(/^version[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)"
+
+          if [[ "$TAG_VERSION" != "$CARGO_VERSION" ]]; then
+            echo "Tag version ($TAG_VERSION) does not match Cargo.toml workspace version ($CARGO_VERSION)." >&2
+            exit 1
+          fi
+
+          # RPM compares '~' lower than release versions (0.1.0~rc.1 < 0.1.0).
+          RPM_VERSION="${TAG_VERSION//-/\~}"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+
+          {
+            echo "rpm_version=${RPM_VERSION}"
+            echo "source_date_epoch=${SOURCE_DATE_EPOCH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Populate release changelog if empty
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+        run: |
+          set -euo pipefail
+          TRIMMED_BODY="$(printf '%s' "$RELEASE_BODY" | tr -d '[:space:]')"
+          if [[ -n "$TRIMMED_BODY" ]]; then
+            echo "Release already has notes; keeping existing changelog."
+            exit 0
+          fi
+
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG_NAME" \
+            -f target_commitish="$GITHUB_SHA" \
+            --jq '.body' > "${RUNNER_TEMP}/release-notes.md"
+
+          gh release edit "$TAG_NAME" --notes-file "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Check required signing configuration
+        env:
+          HAS_GPG_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_GPG_KEY" != "true" ]]; then
+            echo "Missing RPM_GPG_PRIVATE_KEY secret in the 'release' GitHub Environment." >&2
+            exit 1
+          fi
+
+      - name: Build and GPG-sign Fedora 45 RPM
+        id: build
+        env:
+          RPM_VERSION: ${{ steps.version.outputs.rpm_version }}
+          SOURCE_DATE_EPOCH: ${{ steps.version.outputs.source_date_epoch }}
+          RPM_GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+          RPM_GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
+          EXPECTED_FINGERPRINT: ${{ vars.RPM_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          SECRETS_DIR="${RUNNER_TEMP}/rpm-signing-secrets"
+          SOURCE_DIR="${RUNNER_TEMP}/rpm-source"
+          mkdir -p "$SECRETS_DIR" "$SOURCE_DIR" dist
+          chmod 700 "$SECRETS_DIR"
+
+          git archive \
+            --format=tar.gz \
+            --prefix="slipway-${RPM_VERSION}/" \
+            -o "${SOURCE_DIR}/slipway-${RPM_VERSION}.tar.gz" \
+            HEAD
+
+          umask 077
+          printf '%s\n' "$RPM_GPG_PRIVATE_KEY" > "${SECRETS_DIR}/rpm-gpg-private.key"
+
+          CONTAINER_ARGS=(
+            --src /src
+            --out /out
+            --version "$RPM_VERSION"
+            --source-tarball "/run/source/slipway-${RPM_VERSION}.tar.gz"
+            --source-date-epoch "$SOURCE_DATE_EPOCH"
+            --gpg-key-file /run/secrets/rpm-gpg-private.key
+            --install-deps
+          )
+
+          if [[ -n "${RPM_GPG_PASSPHRASE:-}" ]]; then
+            printf '%s' "$RPM_GPG_PASSPHRASE" > "${SECRETS_DIR}/rpm-gpg-passphrase"
+            CONTAINER_ARGS+=(--gpg-passphrase-file /run/secrets/rpm-gpg-passphrase)
+          fi
+
+          if [[ -n "$EXPECTED_FINGERPRINT" ]]; then
+            CONTAINER_ARGS+=(--expected-fingerprint "$EXPECTED_FINGERPRINT")
+          fi
+
+          RPM_NAME="$(docker run --rm \
+            --platform linux/amd64 \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/out" \
+            -v "${SOURCE_DIR}:/run/source:ro" \
+            -v "${SECRETS_DIR}:/run/secrets:ro" \
+            "$FEDORA_IMAGE" \
+            bash /src/packaging/rpm/build-rpm.sh "${CONTAINER_ARGS[@]}")"
+
+          echo "rpm_name=${RPM_NAME}" >> "$GITHUB_OUTPUT"
+          echo "rpm_path=dist/${RPM_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Remove temporary signing key files
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/rpm-signing-secrets"
+
+      - name: Generate Sigstore provenance attestation
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.build.outputs.rpm_path }}
+
+      - name: Stage Sigstore bundle and checksums
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          RPM_NAME: ${{ steps.build.outputs.rpm_name }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE_PATH" "dist/${RPM_NAME}.sigstore.json"
+          (
+            cd dist
+            sha256sum "$RPM_NAME" "${RPM_NAME}.sigstore.json" RPM-GPG-KEY-slipway > SHA256SUMS
+          )
+
+      - name: Upload signed RPM, Sigstore bundle, public key, and checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          RPM_NAME: ${{ steps.build.outputs.rpm_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG_NAME" \
+            "dist/${RPM_NAME}" \
+            "dist/${RPM_NAME}.sigstore.json" \
+            dist/RPM-GPG-KEY-slipway \
+            dist/SHA256SUMS \
+            --clobber
