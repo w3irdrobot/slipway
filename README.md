@@ -68,6 +68,65 @@ setup as the package.
 
 ## Fedora 45 KDE Plasma
 
+### Install from a signed RPM release
+
+Each GitHub Release publishes a signed Fedora 45 `x86_64` RPM (`slipway-<version>-1.fc45.x86_64.rpm`), its Sigstore provenance bundle (`.sigstore.json`), the RPM signing public key (`RPM-GPG-KEY-slipway`), and `SHA256SUMS`.
+
+1. **Download the release files** from [GitHub Releases](https://github.com/w3irdrobot/slipway/releases).
+
+2. **Verify the Sigstore attestation bundle** before trusting or installing the RPM. This proves those exact signed RPM bytes were built by this repository's release workflow on GitHub Actions.
+
+   With GitHub CLI (`sudo dnf install gh`):
+
+   ```sh
+   # Verify online against GitHub's attestation store:
+   gh attestation verify slipway-<version>-1.fc45.x86_64.rpm \
+     --repo w3irdrobot/slipway \
+     --signer-workflow w3irdrobot/slipway/.github/workflows/release.yml
+
+   # Or verify offline using the downloaded .sigstore.json bundle:
+   gh attestation verify slipway-<version>-1.fc45.x86_64.rpm \
+     --bundle slipway-<version>-1.fc45.x86_64.rpm.sigstore.json \
+     --repo w3irdrobot/slipway \
+     --signer-workflow w3irdrobot/slipway/.github/workflows/release.yml
+   ```
+
+   With Cosign (no GitHub login required; on Cosign v2.x add `--new-bundle-format`):
+
+   ```sh
+   cosign verify-blob-attestation \
+     --bundle slipway-<version>-1.fc45.x86_64.rpm.sigstore.json \
+     --type https://slsa.dev/provenance/v1 \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     --certificate-identity-regexp '^https://github\.com/w3irdrobot/slipway/\.github/workflows/release\.yml@refs/tags/v' \
+     slipway-<version>-1.fc45.x86_64.rpm
+   ```
+
+3. **Import the RPM GPG signing key and verify the RPM signature** so `dnf` validates installs and updates (including when `localpkg_gpgcheck=1` is enabled):
+
+   ```sh
+   gpg --show-keys --with-fingerprint RPM-GPG-KEY-slipway
+   sudo rpm --import RPM-GPG-KEY-slipway
+   rpm -Kv slipway-<version>-1.fc45.x86_64.rpm
+   ```
+
+   `rpm -Kv` should report `OK` for the OpenPGP signature with no `NOKEY` or `NOT OK` warnings.
+
+4. **Install (or upgrade) with `dnf`**, grant Tailscale operator access once, and launch Slipway:
+
+   ```sh
+   sudo dnf install ./slipway-<version>-1.fc45.x86_64.rpm
+   # For later releases:
+   # sudo dnf upgrade ./slipway-<version>-1.fc45.x86_64.rpm
+
+   sudo tailscale set --operator=$USER
+   slipway
+   ```
+
+Maintainer setup for the release workflow, Bitwarden Secrets Manager, and the gated `release` environment is in [docs/releasing.md](docs/releasing.md).
+
+### Install from source with Nix
+
 With Nix flakes enabled and Tailscale running, run the following once from
 the checkout as your desktop user. Operator access lets Slipway change
 Tailscale settings without asking for a password on each switch.
@@ -77,6 +136,8 @@ nix profile install .
 sudo tailscale set --operator=$USER
 slipway
 ```
+
+### Tray icon and autostart
 
 Closing the window doesn't stop Slipway. With the tray icon on (the
 default), the app keeps running in the system tray, and scheduled rotation
@@ -90,9 +151,9 @@ If you turn off **Show tray icon** in **Rotation & Settings**,
 closing the window quits Slipway, and rotation stops with it.
 
 **Start Slipway at login** launches Slipway minimized to the tray when you
-log in, so rotation starts without opening the window. Turn it on from the
-copy you installed with `nix profile install .`: that copy runs from
-`~/.nix-profile/bin/slipway`, a path that stays put across upgrades. A copy
+log in, so rotation starts without opening the window. Turn it on from an
+installed copy—either the RPM (`/usr/bin/slipway`) or `nix profile install .`
+(`~/.nix-profile/bin/slipway`)—whose path stays put across upgrades. A copy
 started with `nix run` lives at a `/nix/store/...` path that changes on every
 rebuild, so a login entry made from it eventually breaks.
 
