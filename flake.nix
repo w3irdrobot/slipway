@@ -91,7 +91,10 @@
             --run "source ${vulkanDriverSetup}" \
             --suffix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath graphicsLibs}
         '';
-        meta.mainProgram = "slipway";
+        meta = {
+          mainProgram = "slipway";
+          license = pkgs.lib.licenses.agpl3Only;
+        };
       });
     in
     {
