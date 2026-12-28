@@ -51,9 +51,18 @@
         export VK_LOADER_LAYERS_DISABLE="''${VK_LOADER_LAYERS_DISABLE-VK_LAYER_MESA_device_select}"
       '';
 
+      fonts = pkgs.lib.makeSearchPath "share/fonts/truetype" [
+        pkgs.plus-jakarta-sans
+        pkgs.jetbrains-mono
+      ];
+
       commonArgs = {
         pname = "slipway";
-        src = craneLib.cleanCargoSource self;
+        src = pkgs.lib.cleanSourceWith {
+          src = self;
+          filter = path: type:
+            craneLib.filterCargoSources path type || pkgs.lib.hasSuffix "/assets/slipway.svg" path;
+        };
         buildInputs = graphicsLibs;
         nativeBuildInputs = [ pkgs.pkg-config ];
         # Test binaries link the GUI stack, so they need the same libraries
@@ -71,11 +80,14 @@
         doCheck = false;
         nativeBuildInputs = commonArgs.nativeBuildInputs ++ [ pkgs.makeWrapper ];
         postInstall = ''
+          install -Dm644 assets/slipway.svg $out/share/icons/hicolor/scalable/apps/slipway.svg
+          install -Dm644 ${./assets/slipway.desktop} $out/share/applications/slipway.desktop
           mkdir -p $out/libexec
           mv $out/bin/slipway $out/libexec/slipway
           # The unwrapped binary stays in libexec; this wrapper gives it the
           # runtime libraries and Vulkan drivers without a dev shell.
           makeWrapper $out/libexec/slipway $out/bin/slipway \
+            --set SLIPWAY_FONTS "${fonts}" \
             --run "source ${vulkanDriverSetup}" \
             --suffix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath graphicsLibs}
         '';
@@ -124,6 +136,7 @@
         # libwayland, and fontconfig at runtime, and the same Vulkan
         # drivers the wrapped package uses.
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath graphicsLibs;
+        SLIPWAY_FONTS = fonts;
         shellHook = ''
           source ${vulkanDriverSetup}
         '';

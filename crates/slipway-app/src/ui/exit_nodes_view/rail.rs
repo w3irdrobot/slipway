@@ -1,0 +1,423 @@
+//! Saved groups and the wider, in-place group editor.
+use super::*;
+use gpui_kit::StatefulInteractiveElement as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
+
+impl ExitNodesView {
+    pub(super) fn render_groups_pane(
+        &self,
+        state: &TailnetState,
+        store: &ConfigStore,
+        snapshot: Option<&TailnetSnapshot>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let can_save = store.can_save();
+        let header = h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(if self.editor.is_some() {
+                style::caption("Editing group", cx).text_color(cx.theme().primary)
+            } else {
+                style::caption("Groups", cx)
+            })
+            .child(style::info("groups-help", GROUPS_HELP, cx))
+            .child(div().flex_1())
+            .when(self.editor.is_none(), |header| {
+                header.child(
+                    Button::new("new-group")
+                        .ghost()
+                        .small()
+                        .label("+ New")
+                        .disabled(!can_save)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.start_new_group(window, cx);
+                        })),
+                )
+            });
+
+        let rail = if self.editor.is_some() {
+            style::card(cx).p(px(16.)).border_2()
+        } else {
+            v_flex()
+        }
+        .flex_none()
+        .min_h_0()
+        .gap_2()
+        .child(header);
+        let scroll = v_flex().id("groups-pane-scroll").flex_1().min_h_0().gap_2();
+        if let Some(draft) = &self.editor {
+            rail.w(px(290.))
+                .border_color(cx.theme().primary)
+                .child(
+                    scroll
+                        .child(self.render_group_editor(draft, snapshot, cx))
+                        .overflow_y_scrollbar(),
+                )
+                .child(self.editor_footer(draft, snapshot, cx))
+        } else {
+            rail.w(px(220.)).child(
+                scroll
+                    .child(self.render_group_cards(store, snapshot, cx))
+                    .overflow_y_scrollbar(),
+            )
+        }
+        .child(self.browser_footer(state, store, cx))
+    }
+
+    fn render_group_cards(
+        &self,
+        store: &ConfigStore,
+        snapshot: Option<&TailnetSnapshot>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let groups = &store.config().exit_node_groups;
+        if groups.is_empty() {
+            return v_flex().child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No groups yet."),
+            );
+        }
+
+        let mut container = v_flex().flex_none().gap_2();
+        for (index, group) in groups.iter().enumerate() {
+            let is_selected = self
+                .selected_group
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&group.name));
+            let resolved = snapshot.map(|snap| group.resolve(snap));
+            let summary = std::iter::once(format!("{} pinned", group.pinned.len()))
+                .chain(group.rules.iter().map(|r| r.summary()))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let select_name = group.name.clone();
+            let edit = group.clone();
+            let delete = group.name.clone();
+            let rotating = store.config().rotation.enabled
+                && store
+                    .config()
+                    .rotation
+                    .group
+                    .as_ref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&group.name));
+            let select = Button::new(("select-group", index))
+                .ghost()
+                .accessibility_label(group.name.clone())
+                .tooltip(group.name.clone())
+                .flex_1()
+                .min_w_0()
+                .h_8()
+                .px_0()
+                .justify_start()
+                .child(
+                    div()
+                        .truncate()
+                        .font_semibold()
+                        .when(is_selected, |d| d.text_color(cx.theme().primary))
+                        .child(group.name.clone()),
+                )
+                .when(rotating, |b| b.child(style::accent_tag("Rotating", cx)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.selected_group = Some(select_name.clone());
+                    cx.notify();
+                }));
+            let buttons = h_flex()
+                .gap_1()
+                .child(select)
+                .child(
+                    Button::new(("edit-group", index))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Pencil)
+                        .tooltip("Edit group")
+                        .disabled(!store.can_save())
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.start_edit_group(&edit, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new(("delete-group", index))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Trash)
+                        .tooltip("Delete group")
+                        .text_color(cx.theme().danger)
+                        .disabled(!store.can_save())
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| view.delete_group(&delete, cx)),
+                        ),
+                );
+            container = container.child(
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(10.))
+                    .when(is_selected, |row| row.bg(cx.theme().list_active))
+                    .when(!is_selected, |row| {
+                        row.hover(|r| r.bg(cx.theme().list_hover))
+                    })
+                    .child(buttons)
+                    .child(
+                        div()
+                            .id(("group-summary", index))
+                            .truncate()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(summary.clone())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(summary.clone())
+                                    .max_w(px(300.))
+                                    .build(window, cx)
+                            }),
+                    )
+                    .when_some(resolved, |row, res| {
+                        let missing = res.missing_pinned.len();
+                        row.child(
+                            h_flex()
+                                .gap_1()
+                                .text_size(rems(0.8125))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(style::dot(true, cx))
+                                .child(format!("{} online", res.online.len()))
+                                .child(style::dot(false, cx))
+                                .child(format!("{} offline", res.offline.len()))
+                                .when(missing > 0, |r| {
+                                    r.child(style::dot(false, cx).bg(cx.theme().warning))
+                                        .child(format!("{missing} missing"))
+                                }),
+                        )
+                    }),
+            );
+        }
+        container
+    }
+
+    fn editor_footer(
+        &self,
+        draft: &GroupDraft,
+        snapshot: Option<&TailnetSnapshot>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let preview = snapshot.map(|snap| {
+            let resolved = draft.to_group("").resolve(snap);
+            format!(
+                "{} online · {} offline",
+                resolved.online.len(),
+                resolved.offline.len()
+            )
+        });
+        h_flex()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_2()
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(rems(0.8125))
+                    .text_color(cx.theme().muted_foreground)
+                    .children(preview),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-group")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.editor = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("save-group")
+                            .primary()
+                            .small()
+                            .label("Save")
+                            .disabled(!self.config.read(cx).can_save())
+                            .on_click(cx.listener(|view, _, _, cx| view.save_editor(cx))),
+                    ),
+            )
+    }
+
+    pub(super) fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.editor.as_mut() else {
+            return;
+        };
+        let country = self.rule_country.read(cx).value();
+        let code = self
+            .country_suggestions
+            .read(cx)
+            .delegate()
+            .rule_code(&country, &self.locations[0]);
+        let Some(code) = code else {
+            draft.invalid_country = true;
+            self.rule_country
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+            return;
+        };
+        draft.invalid_country = false;
+        draft.add_rule(
+            code,
+            &self.rule_city.read(cx).value(),
+            &self.rule_tags.read(cx).value(),
+        );
+        self.clear_rule_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn render_group_editor(
+        &self,
+        draft: &GroupDraft,
+        snapshot: Option<&TailnetSnapshot>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let add_rule_button = Button::new("add-rule")
+            .outline()
+            .small()
+            .label("Add rule")
+            .on_click(cx.listener(|view, _, window, cx| view.add_rule(window, cx)));
+
+        let help =
+            "Pinned nodes are always members. Use the pins in the browser to add or remove them.";
+        let mut pinned_section = v_flex().gap_1().child(
+            h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(format!("Pinned nodes · {}", draft.pinned.len())),
+                )
+                .child(style::info("pinned-info", help, cx)),
+        );
+        for (index, pin) in draft.pinned.iter().enumerate() {
+            let label = if pin.last_known_name.is_empty() {
+                pin.node_id.as_str()
+            } else {
+                pin.last_known_name.as_str()
+            };
+            let peer = snapshot.and_then(|s| {
+                s.peers
+                    .iter()
+                    .find(|p| p.id == pin.node_id && p.is_exit_node_option)
+            });
+            let missing = snapshot.is_some() && peer.is_none();
+            let remove_id = pin.node_id.clone();
+            pinned_section = pinned_section.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(
+                        style::dot(peer.is_some_and(|p| p.online), cx)
+                            .when(missing, |dot| dot.bg(cx.theme().warning)),
+                    )
+                    .child(div().flex_1().truncate().child(label.to_owned()))
+                    .when(missing, |r| {
+                        r.child(Tag::warning().small().child("Missing pin"))
+                    })
+                    .child(
+                        Button::new(("draft-remove-pin", index))
+                            .ghost()
+                            .small()
+                            .icon(IconName::X)
+                            .tooltip("Remove pin")
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.remove_draft_pin(&remove_id, cx);
+                            })),
+                    ),
+            );
+        }
+
+        let mut rules_section = v_flex().gap_1().child(
+            h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(format!("Rules · {}", draft.rules.len())),
+                )
+                .child(style::info("rules-info", RULES_HELP, cx)),
+        );
+        for (index, rule) in draft.rules.iter().enumerate() {
+            rules_section = rules_section.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child(div().flex_1().text_sm().child(rule.summary()))
+                    .when_some(snapshot, |r, s| {
+                        r.child(
+                            Tag::secondary().small().child(
+                                s.peers
+                                    .iter()
+                                    .filter(|p| p.is_exit_node_option && rule.matches(p))
+                                    .count()
+                                    .to_string(),
+                            ),
+                        )
+                    })
+                    .child(
+                        Button::new(("draft-remove-rule", index))
+                            .ghost()
+                            .small()
+                            .icon(IconName::X)
+                            .tooltip("Remove rule")
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(draft) = view.editor.as_mut() {
+                                    if index < draft.rules.len() {
+                                        draft.rules.remove(index);
+                                    }
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+        }
+
+        v_flex()
+            .gap_2()
+            .flex_none()
+            .child(style::caption("Name", cx))
+            .child(style::input(&self.editor_name, cx))
+            .when_some(draft.error.as_ref(), |col, message| {
+                col.child(style::error(cx, "group-editor-error", message.clone()))
+            })
+            .child(pinned_section)
+            .child(rules_section)
+            .child(
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(px(10.))
+                    .child(
+                        div()
+                            .h_8()
+                            .child(Select::new(&self.rule_kind).accessibility_label("Rule kind")),
+                    )
+                    .child(style::input(&self.rule_country, cx).list(&self.country_suggestions))
+                    .when(draft.invalid_country, |form| {
+                        form.child(style::error(
+                            cx,
+                            "rule-country-error",
+                            "Choose a country or enter a two-letter code.",
+                        ))
+                    })
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().flex_1().child(style::input(&self.rule_city, cx)))
+                            .child(div().flex_1().child(style::input(&self.rule_tags, cx))),
+                    )
+                    .child(add_rule_button),
+            )
+    }
+}

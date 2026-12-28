@@ -4,16 +4,15 @@ use std::time::Duration;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle,
-    alert::Alert,
+    ActiveTheme as _, Icon, IconName, Sizable as _, VirtualListScrollHandle,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
-    label::Label,
+    input::{InputEvent, InputState},
     scroll::Scrollbar,
     tag::Tag,
     v_flex, v_virtual_list,
 };
+use gpui_kit::rems;
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Div, ElementId, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Size, Styled as _,
@@ -22,31 +21,34 @@ use gpui_kit::{
 use jiff::Timestamp;
 use slipway_core::tailscale::{PeerInfo, TailnetSnapshot};
 
-use super::Tailnet;
+use super::{Tailnet, style};
+use crate::config_store::ConfigStore;
 use crate::state::{
-    Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name, exit_node_label,
-    filter_tailnet_peers, format_last_seen,
+    Action, Daemon, OPERATOR_SETUP_COMMAND, TailnetState, device_name, filter_tailnet_peers,
+    format_last_seen, format_location,
 };
 
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_secs(2);
-const PEER_ROW_BASE_HEIGHT: Pixels = px(84.);
-const PEER_DNS_LINE_HEIGHT: Pixels = px(20.);
-const PEER_IPS_LINE_HEIGHT: Pixels = px(36.);
-const PEER_EXTRA_TAGS_HEIGHT: Pixels = px(28.);
-
 pub(super) struct TailnetView {
     tailnet: Tailnet,
+    config: Entity<ConfigStore>,
     search: Entity<InputState>,
     peer_scroll: VirtualListScrollHandle,
     copied: Option<ElementId>,
     copy_timer: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl TailnetView {
-    pub fn new(tailnet: Tailnet, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        tailnet: Tailnet,
+        config: Entity<ConfigStore>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search peers"));
         let subscriptions = [
+            cx.observe(&config, |_, _, cx| cx.notify()),
             cx.observe(&tailnet.state, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -57,6 +59,7 @@ impl TailnetView {
 
         Self {
             tailnet,
+            config,
             search,
             peer_scroll: VirtualListScrollHandle::new(),
             copied: None,
@@ -67,22 +70,13 @@ impl TailnetView {
 
     fn copy_button(
         &self,
-        id: impl Into<ElementId>,
+        id: ElementId,
         value: String,
-        label: &str,
-        tooltip: &'static str,
+        tooltip: impl Into<gpui_kit::SharedString>,
         cx: &Context<Self>,
     ) -> Button {
-        let id = id.into();
-        let label = if self.copied.as_ref() == Some(&id) {
-            "Copied"
-        } else {
-            label
-        };
         Button::new(id.clone())
-            .outline()
             .small()
-            .label(label.to_owned())
             .tooltip(tooltip)
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
@@ -101,80 +95,194 @@ impl TailnetView {
 
     fn header(&self, state: &TailnetState, cx: &Context<Self>) -> Div {
         let snapshot = state.snapshot();
-        let mut identity = v_flex().gap_1().min_w_0();
-        if let Some(device) = snapshot.and_then(|snapshot| snapshot.self_node.as_ref()) {
-            identity = identity.child(
-                div()
-                    .truncate()
-                    .text_lg()
-                    .child(device_name(device).to_owned()),
-            );
-        }
-        if let Some(tailnet) = snapshot.and_then(|snapshot| snapshot.tailnet_name.as_ref()) {
-            identity = identity.child(
-                div()
-                    .truncate()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(tailnet.clone()),
-            );
-        }
-        identity = identity.child(Label::new(state.status_label()));
-
-        let action = if state.needs_login() {
-            Action::SignIn
+        let device = snapshot.and_then(|s| s.self_node.as_ref());
+        let exit = snapshot.and_then(|s| {
+            s.peers
+                .iter()
+                .find(|p| Some(&p.id) == state.active_exit_node_id())
+        });
+        let mut identity = h_flex().min_w_0().gap_2().flex_wrap();
+        if let Some(peer) = device {
+            identity = identity
+                .child(
+                    div()
+                        .truncate()
+                        .font_semibold()
+                        .child(device_name(peer).to_owned()),
+                )
+                .child(self.addresses(peer, "device", cx));
         } else {
-            state.connection_action()
-        };
-        let action_label = if state.login_pending {
+            identity = identity.child("—");
+        }
+        let name = exit
+            .map(|p| device_name(p).to_owned())
+            .or_else(|| state.active_exit_node_id().map(ToString::to_string));
+        let route = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                div()
+                    .font_semibold()
+                    .when(name.is_some(), |v| v.text_color(cx.theme().primary))
+                    .child(name.unwrap_or_else(|| "None".into())),
+            )
+            .when_some(
+                exit.and_then(|p| p.location.as_ref())
+                    .and_then(format_location),
+                |row, loc| row.child(div().text_color(cx.theme().muted_foreground).child(loc)),
+            )
+            .when(
+                exit.is_some_and(|p| {
+                    p.exit_node_kind == slipway_core::tailscale::ExitNodeKind::Mullvad
+                }),
+                |r| r.child(style::neutral_tag("Mullvad", cx)),
+            )
+            .when(
+                snapshot
+                    .and_then(|s| s.exit_node.as_ref())
+                    .is_some_and(|p| !p.online),
+                |r| r.child(Tag::warning().xsmall().child("Offline")),
+            );
+        let online = super::connected(state);
+        let shield = h_flex()
+            .flex_none()
+            .size(px(52.))
+            .rounded(px(16.))
+            .justify_center()
+            .bg(if online {
+                style::success_soft(cx)
+            } else {
+                cx.theme().sidebar
+            })
+            .text_color(if online {
+                cx.theme().success
+            } else {
+                cx.theme().muted_foreground
+            })
+            .child(
+                Icon::new(if online {
+                    gpui_kit::assets::IconName::ShieldCheck
+                } else {
+                    gpui_kit::assets::IconName::ShieldOff
+                })
+                .size(px(24.)),
+            );
+        let facts = h_flex()
+            .items_start()
+            .gap(px(24.))
+            .child(
+                style::fact("This device", identity, cx)
+                    .flex_none()
+                    .max_w(rems(21.)),
+            )
+            .child(style::fact("Exit node", route, cx));
+        style::card(cx).flex_none().p(px(20.)).child(
+            h_flex().gap(px(20.)).child(shield).child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .text_size(px(24.))
+                            .child(super::status(state)),
+                    )
+                    .child(facts),
+            ),
+        )
+    }
+
+    fn signed_out(&self, state: &TailnetState, cx: &Context<Self>) -> Div {
+        let label = if state.login_pending {
             "Waiting for sign-in link…"
         } else {
-            action.label()
+            "Sign in with browser"
         };
-        let actions = self.tailnet.actions.clone();
-        let button_action = action.clone();
-        let button = Button::new("connection-action")
-            .primary()
-            .label(action_label)
-            .disabled(!state.allows(&action))
-            .on_click(move |_, _, _| {
-                let _ = actions.try_send(button_action.clone());
-            });
-
-        v_flex()
+        let icon = h_flex()
+            .justify_center()
+            .size(px(64.))
+            .rounded(px(20.))
+            .bg(style::warning_soft(cx))
+            .text_color(cx.theme().warning)
+            .child(Icon::new(gpui_kit::assets::IconName::LogIn).size(px(28.)));
+        let heading = h_flex()
             .gap_2()
+            .child(div().font_semibold().text_size(px(24.)).child("You're signed out of Tailscale"))
+            .child(style::info(
+                "sign-in-info",
+                "Sign in to Tailscale in your browser to see your tailnet. Slipway picks up the change by itself.",
+                cx,
+            ));
+        style::card(cx)
+            .flex_1()
+            .justify_center()
+            .items_center()
+            .gap(px(16.))
+            .child(icon)
+            .child(heading)
             .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(identity)
-                    .child(button),
+                self.tailnet
+                    .action_button("sign-in-browser", Action::SignIn, label, state),
             )
-            .when_some(snapshot.and_then(exit_node_label), |header, label| {
-                header.child(Tag::info().small().child(label))
-            })
     }
 
     fn operator_banner(&self, cx: &Context<Self>) -> Div {
-        let command = OPERATOR_SETUP_COMMAND;
-        v_flex()
-            .gap_2()
-            .child(Alert::warning(
-                "operator-required",
-                "Read-only. Run this command in a terminal to let Slipway change Tailscale settings.",
-            ))
-            .child(
-                h_flex().items_center().flex_wrap().gap_2()
-                    .child(div().font_family(cx.theme().mono_font_family.clone()).text_sm().child(command))
-                    .child(self.copy_button("copy-operator", command.into(), "Copy command", "Copy operator setup command", cx)),
-            )
+        let id = ElementId::from("copy-operator");
+        let label = if self.copied.as_ref() == Some(&id) {
+            "Copied"
+        } else {
+            "Copy command"
+        };
+        let button = self.copy_button(
+            id,
+            OPERATOR_SETUP_COMMAND.into(),
+            OPERATOR_SETUP_COMMAND,
+            cx,
+        );
+        style::operator_warning(button.label(label), cx)
     }
 
-    fn peer_list(&self, snapshot: &TailnetSnapshot, cx: &Context<Self>) -> AnyElement {
+    fn addresses(&self, peer: &PeerInfo, scope: &str, cx: &Context<Self>) -> Div {
+        h_flex()
+            .gap_2()
+            .text_color(cx.theme().muted_foreground)
+            .font_family(cx.theme().mono_font_family.clone())
+            .children(peer.tailscale_ips.iter().map(|ip| {
+                let address = ip.to_string();
+                let id = ElementId::from(format!("{scope}:{}:{address}", peer.id));
+                let copied = self.copied.as_ref() == Some(&id);
+                let button = self
+                    .copy_button(id, address.clone(), format!("Copy {address}"), cx)
+                    .ghost()
+                    .px_0()
+                    .text_color(cx.theme().muted_foreground);
+                let check = Icon::new(IconName::Check)
+                    .size(px(14.))
+                    .text_color(cx.theme().success);
+                if ip.is_ipv6() {
+                    button
+                        .accessibility_label(format!("Copy IPv6 address {address}"))
+                        .when(copied, |b| b.child(check))
+                        .when(!copied, |b| b.label("v6"))
+                } else {
+                    let icon = if copied {
+                        check
+                    } else {
+                        Icon::new(gpui_kit::assets::IconName::Copy)
+                            .size(px(14.))
+                            .text_color(style::faint(cx))
+                    };
+                    button.label(address).child(icon)
+                }
+            }))
+    }
+
+    fn peer_list(&self, snapshot: &TailnetSnapshot, cx: &Context<Self>) -> (usize, AnyElement) {
         let query = self.search.read(cx).value();
         let peers: Rc<Vec<PeerInfo>> = Rc::new(
-            filter_tailnet_peers(&snapshot.peers, &query)
+            filter_tailnet_peers(snapshot.self_node.as_slice(), &query)
+                .chain(filter_tailnet_peers(&snapshot.peers, &query))
                 .cloned()
                 .collect(),
         );
@@ -184,23 +292,28 @@ impl TailnetView {
             } else {
                 "No peers match your search."
             };
-            return v_flex()
-                .id("peer-list")
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .p_2()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(message),
-                )
-                .into_any_element();
+            return (
+                0,
+                v_flex()
+                    .id("peer-list")
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .p_2()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(message),
+                    )
+                    .into_any_element(),
+            );
         }
-
+        let count = peers.len();
+        let compact = self.config.read(cx).config().compact_lists;
+        let device = snapshot.self_node.as_ref().map(|p| p.id.clone());
         let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
             peers
                 .iter()
-                .map(|peer| size(px(0.), peer_row_height(peer)))
+                .map(|_| size(px(0.), style::row_height(compact, cx)))
                 .collect(),
         );
         let now = Timestamp::now();
@@ -214,135 +327,182 @@ impl TailnetView {
                         let Some(peer) = peers.get(index) else {
                             return div().into_any_element();
                         };
-                        view.peer_row(peer, now, cx).into_any_element()
+                        view.peer_row(peer, device.as_ref() == Some(&peer.id), compact, now, cx)
+                            .into_any_element()
                     })
                     .collect::<Vec<AnyElement>>()
             },
         )
         .track_scroll(&self.peer_scroll);
 
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(list)
-            .child(Scrollbar::vertical(&self.peer_scroll).viewport_from_layout())
-            .into_any_element()
+        (
+            count,
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(list)
+                .child(Scrollbar::vertical(&self.peer_scroll).viewport_from_layout())
+                .into_any_element(),
+        )
     }
 
-    fn peer_row(&self, peer: &PeerInfo, now: Timestamp, cx: &Context<Self>) -> impl IntoElement {
-        let availability = if peer.online {
-            Tag::success().small().child("Online")
-        } else {
-            Tag::secondary().small().child("Offline")
-        };
-
-        let details = h_flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(availability)
-            .when(!peer.online, |row| {
-                row.child(Label::new(format_last_seen(peer.last_seen, now)))
+    fn peer_row(
+        &self,
+        peer: &PeerInfo,
+        is_self: bool,
+        compact: bool,
+        now: Timestamp,
+        cx: &Context<Self>,
+    ) -> Div {
+        let name = device_name(peer);
+        let detail = std::iter::once(crate::state::os_name(peer))
+            .chain(peer.tags.iter().map(String::as_str))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let identity = h_flex()
+            .gap_1()
+            .min_w_0()
+            .child(div().truncate().font_semibold().child(name.to_owned()))
+            .when(!peer.dns_name.is_empty() && peer.dns_name != name, |row| {
+                row.child(style::info(
+                    format!("peer-{}", peer.id),
+                    format!("{} · {detail}", peer.dns_name),
+                    cx,
+                ))
             })
-            .when(!peer.os.is_empty(), |row| {
-                row.child(Label::new(peer.os.clone()))
-            })
-            .when(
-                peer.is_exit_node_option || peer.is_active_exit_node,
-                |row| {
-                    let label = if peer.is_active_exit_node {
-                        "Active exit node"
+            .when(is_self, |r| r.child(style::neutral_tag("This device", cx)))
+            .when(peer.is_active_exit_node || peer.is_exit_node_option, |r| {
+                r.child(style::accent_tag(
+                    if peer.is_active_exit_node {
+                        "Active exit"
                     } else {
                         "Exit node"
-                    };
-                    row.child(Tag::info().small().child(label))
-                },
-            )
-            .when(peer.is_subnet_router, |row| {
-                row.child(Tag::info().small().child("Subnet router"))
+                    },
+                    cx,
+                ))
             })
-            .children(
-                peer.tags
-                    .iter()
-                    .map(|tag| Tag::secondary().small().child(tag.clone())),
+            .when(peer.is_subnet_router, |r| {
+                r.child(style::accent_tag("Subnet router", cx))
+            });
+        let seen = if peer.online {
+            "Online".into()
+        } else {
+            format_last_seen(peer.last_seen, now)
+        };
+        let metadata = h_flex()
+            .gap(px(12.))
+            .min_w_0()
+            // Reserve the same column for a full IPv4 address, copy icon and v6 action.
+            .child(self.addresses(peer, "peer", cx).w(rems(11.)).flex_none())
+            .child(
+                div()
+                    .truncate()
+                    .text_sm()
+                    .text_color(style::faint(cx))
+                    .child(detail),
             );
-
-        let addresses = h_flex()
-            .flex_wrap()
-            .gap_2()
-            .children(peer.tailscale_ips.iter().map(|ip| {
-                let address = ip.to_string();
-                let id = format!("peer-ip:{}:{address}", peer.id);
-                self.copy_button(id, address.clone(), &address, "Copy Tailscale IP", cx)
-            }));
-
-        let name = device_name(peer);
-        v_flex()
+        let names = if compact {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .child(identity.flex_1())
+                .child(metadata.flex_1())
+        } else {
+            v_flex().flex_1().min_w_0().child(identity).child(metadata)
+        };
+        h_flex()
             .w_full()
-            .h(peer_row_height(peer))
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .px_2()
-            .py_3()
-            .gap_2()
-            .child(div().font_semibold().truncate().child(name.to_owned()))
-            .when(!peer.dns_name.is_empty() && peer.dns_name != name, |row| {
-                row.child(
-                    div()
-                        .text_sm()
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(peer.dns_name.clone()),
-                )
-            })
-            .child(details)
-            .when(!peer.tailscale_ips.is_empty(), |row| row.child(addresses))
+            .h(style::row_height(compact, cx))
+            .rounded(px(10.))
+            .hover(|row| row.bg(cx.theme().list_hover))
+            .px(px(24.))
+            .gap(px(12.))
+            .child(style::dot(peer.online, cx))
+            .child(names)
+            .child(
+                div()
+                    .w(rems(8.))
+                    .text_right()
+                    .truncate()
+                    .text_sm()
+                    .text_color(if peer.online {
+                        cx.theme().success
+                    } else {
+                        style::faint(cx)
+                    })
+                    .child(seen),
+            )
     }
-}
-
-fn peer_row_height(peer: &PeerInfo) -> Pixels {
-    let name = device_name(peer);
-    let mut height = PEER_ROW_BASE_HEIGHT;
-    if !peer.dns_name.is_empty() && peer.dns_name != name {
-        height += PEER_DNS_LINE_HEIGHT;
-    }
-    if !peer.tailscale_ips.is_empty() {
-        height += PEER_IPS_LINE_HEIGHT;
-    }
-    if peer.tags.len() > 3 {
-        height += PEER_EXTRA_TAGS_HEIGHT;
-    }
-    height
 }
 
 impl Render for TailnetView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.tailnet.state.read(cx);
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_3()
-            .child(self.header(state, cx))
-            .when(state.daemon == Daemon::Unavailable, |view| {
-                view.child(Alert::warning(
-                    "daemon-unavailable",
-                    "Slipway can’t reach tailscaled. Check that the service is running. Slipway will retry automatically.",
-                ))
-            })
-            .when(state.snapshot().is_some() && state.want_running.is_none() && !state.operator_required, |view| {
-                view.child(Alert::warning("prefs-unavailable", "Could not read Tailscale preferences. Slipway will retry automatically."))
-            })
-            .when(state.operator_required, |view| view.child(self.operator_banner(cx)))
-            .when_some(state.problem, |view, problem| {
-                view.child(Alert::error("tailscale-problem", problem))
-            })
-            .when(state.needs_login(), |view| {
-                view.child(Alert::info("login-required", "Sign in to Tailscale in your browser to see your tailnet."))
-            })
-            .when_some(state.snapshot(), |view, snapshot| {
-                view.child(Input::new(&self.search).cleanable(true))
-                    .child(self.peer_list(snapshot, cx))
-            })
+        let mut pane = style::list_page().p(px(24.)).gap(px(16.)).child(
+            h_flex()
+                .gap(px(12.))
+                .child(style::title("Tailnet"))
+                .when_some(
+                    state
+                        .snapshot()
+                        .filter(|_| !state.needs_login())
+                        .and_then(|s| s.tailnet_name.clone()),
+                    |line, name| {
+                        line.child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .text_color(style::faint(cx))
+                                .child(name),
+                        )
+                    },
+                ),
+        );
+        if !state.needs_login() {
+            pane = pane.child(self.header(state, cx));
+        }
+        if state.daemon == Daemon::Unavailable {
+            pane = pane.child(style::warning(
+                cx,
+                "daemon-unavailable",
+                style::DAEMON_UNAVAILABLE,
+            ));
+        }
+        if state.snapshot().is_some() && state.want_running.is_none() && !state.operator_required {
+            pane = pane.child(style::warning(
+                cx,
+                "prefs-unavailable",
+                "Could not read Tailscale preferences. Slipway will retry automatically.",
+            ));
+        }
+        if state.operator_required {
+            pane = pane.child(self.operator_banner(cx));
+        }
+        if let Some(problem) = state.problem {
+            pane = pane.child(style::error(cx, "tailscale-problem", problem));
+        }
+        if state.needs_login() {
+            return pane.child(self.signed_out(state, cx));
+        }
+        pane.when_some(state.snapshot(), |view, snapshot| {
+            let search = style::input(&self.search, cx)
+                .prefix(IconName::Search)
+                .cleanable(true);
+            let (count, list) = self.peer_list(snapshot, cx);
+            let header = h_flex()
+                .h(rems(4.))
+                .flex_none()
+                .px(px(16.))
+                .gap(px(12.))
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(style::heading("My devices"))
+                .child(style::neutral_tag(count.to_string(), cx))
+                .child(div().flex_1())
+                .child(div().w(rems(18.)).child(search));
+            view.child(style::card(cx).flex_1().min_h_0().child(header).child(list))
+        })
     }
 }

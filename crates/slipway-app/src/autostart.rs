@@ -66,7 +66,7 @@ fn install(path: &Path, exe: &Path) -> io::Result<()> {
         .replace('\\', r"\\");
     fs::create_dir_all(path.parent().unwrap())?;
     let mut file = fs::File::create_new(path)?;
-    if let Err(err) = writeln!(file, "{HEADER}Exec=\"{quoted}\" --minimized") {
+    if let Err(err) = writeln!(file, "{HEADER}Icon=slipway\nExec=\"{quoted}\" --minimized") {
         fs::remove_file(path)?;
         return Err(err);
     }

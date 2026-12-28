@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Slipway
+Comment=Manage Tailscale peers and exit nodes
+Exec=slipway
+Icon=slipway
+Terminal=false
+Categories=Network;

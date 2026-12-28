@@ -183,7 +183,7 @@ impl ksni::Tray for KsniTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![self.connection.state.icon()]
+        self.connection.state.icons()
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -222,47 +222,34 @@ enum TrayVisualState {
 }
 
 impl TrayVisualState {
-    // A circle with a minus, check, routing arrow or exclamation mark.
-    // ksni takes ARGB in network order, with transparent corners.
-    fn icon(self) -> ksni::Icon {
-        let color: u32 = match self {
-            Self::Disconnected => 0xff949ba6,
-            Self::Connected => 0xff10835e,
-            Self::ExitNodeActive => 0xff2665ce,
-            Self::Warning => 0xffdf7300,
+    fn icons(self) -> Vec<ksni::Icon> {
+        let color = match self {
+            Self::Disconnected => "#A3ACB9",
+            Self::Connected => "#18935A",
+            Self::ExitNodeActive => "#1D5FD6",
+            Self::Warning => "#D9730D",
         };
-        let mut data = Vec::with_capacity(32 * 32 * 4);
-        for y in -16i32..16 {
-            for x in -16i32..16 {
-                let mark = match self {
-                    Self::Disconnected => x.abs() <= 8 && y.abs() <= 2,
-                    Self::Connected => {
-                        let check = if x < -3 { x + 9 } else { 3 - x };
-                        (-9..=9).contains(&x) && (y - check).abs() <= 3
-                    }
-                    Self::ExitNodeActive => {
-                        (x.abs() <= 2 && (-8..=9).contains(&y))
-                            || (x.abs() <= 9 && (y + 9 - x.abs()).abs() <= 2)
-                    }
-                    Self::Warning => {
-                        x.abs() <= 2 && ((-10..=2).contains(&y) || (6..=10).contains(&y))
-                    }
-                };
-                let pixel = if x * x + y * y > 225 {
-                    0
-                } else if mark {
-                    0xffffffff
-                } else {
-                    color
-                };
-                data.extend(pixel.to_be_bytes());
-            }
-        }
-        ksni::Icon {
-            width: 32,
-            height: 32,
-            data,
-        }
+        let sizes = [32, 22, 16];
+        sizes
+            .into_iter()
+            .zip(crate::icon::small(color, sizes))
+            .map(|(edge, image)| {
+                // Preserve the white stroke when converting GPUI BGRA to ksni network ARGB.
+                let data = image
+                    .as_bytes(0)
+                    .expect("SVG frame")
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|pixel| [pixel[3], pixel[2], pixel[1], pixel[0]])
+                    .collect();
+                ksni::Icon {
+                    width: edge,
+                    height: edge,
+                    data,
+                }
+            })
+            .collect()
     }
 }
 
@@ -492,6 +479,58 @@ mod tests {
             let (commands, received) = unbounded();
             let mut tray = KsniTray::new(&state, commands);
             assert_eq!(activate_all(&mut tray, &received), expected);
+        }
+    }
+
+    #[test]
+    fn each_panel_size_uses_the_state_color_in_network_argb() {
+        for (state, color) in [
+            (TrayVisualState::Disconnected, [255, 0xa3, 0xac, 0xb9]),
+            (TrayVisualState::Connected, [255, 0x18, 0x93, 0x5a]),
+            (TrayVisualState::ExitNodeActive, [255, 0x1d, 0x5f, 0xd6]),
+            (TrayVisualState::Warning, [255, 0xd9, 0x73, 0x0d]),
+        ] {
+            for icon in state.icons() {
+                let pixels = icon.data.as_chunks::<4>().0;
+                assert!(pixels.contains(&color), "{state:?} at {}px", icon.width);
+                if state != TrayVisualState::Warning {
+                    assert!(
+                        !pixels.contains(&[255, 0xd9, 0x73, 0x0d]),
+                        "unexpected orange buoy"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panel_sizes_keep_the_same_mark_across_states() {
+        let reference = TrayVisualState::Disconnected.icons();
+        assert_eq!(
+            reference.iter().map(|icon| icon.width).collect::<Vec<_>>(),
+            [32, 22, 16]
+        );
+        for state in [
+            TrayVisualState::Connected,
+            TrayVisualState::ExitNodeActive,
+            TrayVisualState::Warning,
+        ] {
+            for (icon, base) in state.icons().iter().zip(&reference) {
+                let alpha = icon.data.iter().step_by(4);
+                assert!(alpha.clone().eq(base.data.iter().step_by(4)));
+                assert!(alpha.clone().any(|&a| a == 255));
+                assert!(alpha.clone().any(|&a| a == 0));
+                assert_ne!(icon.data, base.data);
+                assert!(
+                    icon.data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|&[a, r, g, b]| a == 255 && r > 245 && g > 245 && b > 245),
+                    "the white S disappeared at {}px",
+                    icon.width
+                );
+            }
         }
     }
 

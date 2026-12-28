@@ -3,6 +3,7 @@
 mod autostart;
 mod cli;
 mod config_store;
+mod icon;
 mod notifier;
 mod state;
 mod tailscale_runner;
@@ -20,6 +21,11 @@ use tokio::sync::watch;
 use crate::config_store::ConfigStore;
 use crate::state::{Daemon, TailnetState};
 use crate::tray::{Router, TrayAction};
+
+// Slipway uses Lucide icons outside the default GPUI component set.
+fn app_assets() -> impl gpui_kit::AssetSource {
+    gpui_kit::assets::AllAssets
+}
 
 fn main() -> Result<(), String> {
     // gpui reports window and renderer failures through the `log` crate;
@@ -44,9 +50,9 @@ fn main() -> Result<(), String> {
     // Keep the instance lock for the GUI lifetime even if the controller exits.
     let listener = instance.listen().map_err(|err| err.to_string())?;
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(app_assets())
         .run(move |cx: &mut App| {
-            gpui_kit::init(cx);
+            ui::style::init(cx);
 
             let (actions, action_rx) = async_channel::unbounded();
             let (commands, command_rx) = async_channel::unbounded();
@@ -216,6 +222,28 @@ async fn dispatch_tray_commands(
                 cx.update(|cx| cx.quit());
                 break;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{AssetSource as _, assets::IconName};
+
+    #[test]
+    fn the_window_can_load_group_and_connection_icons() {
+        let assets = super::app_assets();
+        for icon in [
+            IconName::Pin,
+            IconName::Pencil,
+            IconName::Trash,
+            IconName::X,
+            IconName::ShieldCheck,
+            IconName::ShieldOff,
+            IconName::LogIn,
+        ] {
+            let path = icon.path();
+            assert!(assets.load(&path).unwrap().is_some(), "{path}");
         }
     }
 }
