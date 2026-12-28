@@ -123,7 +123,7 @@ Each GitHub Release publishes a signed Fedora 45 `x86_64` RPM (`slipway-<version
    slipway
    ```
 
-Maintainer setup for the release workflow, Bitwarden Secrets Manager, and the gated `release` environment is in [docs/releasing.md](docs/releasing.md).
+Maintainer setup for the release workflow and the gated `release` environment is in [docs/releasing.md](docs/releasing.md).
 
 ### Install from source with Nix
 

@@ -18,8 +18,9 @@ jobs:
   release-rpm:
     name: Build, sign, and attest Fedora 45 RPM
     runs-on: ubuntu-24.04
-    # Gated GitHub Environment: scope BWS_ACCESS_TOKEN and BWS_ID_* variables
-    # to this workflow and restrict deployment tags to v* in repository settings.
+    # Gated GitHub Environment: scope RPM_GPG_PRIVATE_KEY (and optional
+    # RPM_GPG_PASSPHRASE / RPM_GPG_FINGERPRINT) to this workflow and restrict
+    # deployment tags to v* in repository settings.
     environment: release
     permissions:
       contents: write
@@ -87,41 +88,23 @@ jobs:
 
           gh release edit "$TAG_NAME" --notes-file "${RUNNER_TEMP}/release-notes.md"
 
-      - name: Check required Bitwarden configuration
+      - name: Check required signing configuration
         env:
-          HAS_BWS_TOKEN: ${{ secrets.BWS_ACCESS_TOKEN != '' }}
-          BWS_ID_RPM_GPG_PRIVATE_KEY: ${{ vars.BWS_ID_RPM_GPG_PRIVATE_KEY }}
+          HAS_GPG_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
-          if [[ "$HAS_BWS_TOKEN" != "true" ]]; then
-            echo "Missing BWS_ACCESS_TOKEN secret in the 'release' GitHub Environment." >&2
+          if [[ "$HAS_GPG_KEY" != "true" ]]; then
+            echo "Missing RPM_GPG_PRIVATE_KEY secret in the 'release' GitHub Environment." >&2
             exit 1
           fi
-          if [[ -z "$BWS_ID_RPM_GPG_PRIVATE_KEY" ]]; then
-            echo "Missing BWS_ID_RPM_GPG_PRIVATE_KEY variable in the 'release' GitHub Environment." >&2
-            exit 1
-          fi
-
-      - name: Fetch RPM signing key from Bitwarden Secrets Manager
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          secrets: |
-            ${{ vars.BWS_ID_RPM_GPG_PRIVATE_KEY }} > RPM_GPG_PRIVATE_KEY
-
-      - name: Fetch RPM signing key passphrase from Bitwarden Secrets Manager
-        if: ${{ vars.BWS_ID_RPM_GPG_PASSPHRASE != '' }}
-        uses: bitwarden/sm-action@1238aae8fc64b212641190a9227c8a734ab1a793 # v3.0.1
-        with:
-          access_token: ${{ secrets.BWS_ACCESS_TOKEN }}
-          secrets: |
-            ${{ vars.BWS_ID_RPM_GPG_PASSPHRASE }} > RPM_GPG_PASSPHRASE
 
       - name: Build and GPG-sign Fedora 45 RPM
         id: build
         env:
           RPM_VERSION: ${{ steps.version.outputs.rpm_version }}
           SOURCE_DATE_EPOCH: ${{ steps.version.outputs.source_date_epoch }}
+          RPM_GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+          RPM_GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
           EXPECTED_FINGERPRINT: ${{ vars.RPM_GPG_FINGERPRINT }}
         run: |
           set -euo pipefail
