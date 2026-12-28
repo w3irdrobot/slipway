@@ -129,6 +129,7 @@ jobs:
             --source-tarball "/run/source/slipway-${RPM_VERSION}.tar.gz"
             --source-date-epoch "$SOURCE_DATE_EPOCH"
             --gpg-key-file /run/secrets/rpm-gpg-private.key
+            --owner "$(id -u):$(id -g)"
             --install-deps
           )
 
@@ -172,6 +173,7 @@ jobs:
           cp "$BUNDLE_PATH" "dist/${RPM_NAME}.sigstore.json"
           (
             cd dist
+            rm -f SHA256SUMS
             sha256sum "$RPM_NAME" "${RPM_NAME}.sigstore.json" RPM-GPG-KEY-slipway > SHA256SUMS
           )
 
