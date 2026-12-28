@@ -23,10 +23,10 @@ gpg --quick-generate-key "Slipway Release <your-email@example.com>" ed25519 sign
 gpg --list-secret-keys --keyid-format long
 ```
 
-Note the 40-character primary key fingerprint, then export the ASCII-armored private key (protect it with a passphrase when prompted during generation):
+Note the 40-character primary key fingerprint, then export the private key base64-encoded on a single line for clean pasting into GitHub Secrets (protect it with a passphrase when prompted during generation):
 
 ```sh
-gpg --armor --export-secret-keys <FINGERPRINT>
+gpg --armor --export-secret-keys <FINGERPRINT> | base64 -w0
 ```
 
 Keep a secure backup of the key and its revocation certificate outside CI.
@@ -38,7 +38,7 @@ In **Settings → Environments → New environment**, create an environment name
 1. Under **Deployment branches and tags**, choose **Selected branches and tags**, then add a tag rule for `v*`. This prevents branch or pull-request workflows from accessing the signing secrets.
 2. Optionally add yourself under **Required reviewers** if you want to manually approve each run before it can access the signing secrets.
 3. Add the environment **Secrets**:
-   - `RPM_GPG_PRIVATE_KEY`: the ASCII-armored private key block (or base64-encoded key)
+   - `RPM_GPG_PRIVATE_KEY`: the base64-encoded private key from step 1 (raw ASCII-armored keys are also supported)
    - `RPM_GPG_PASSPHRASE`: the key passphrase (optional; omit only if the key has no passphrase)
 4. Add the environment **Variable**:
    - `RPM_GPG_FINGERPRINT`: (optional, recommended) the 40-character hex fingerprint of the primary signing key; CI aborts if the secret contains a different key

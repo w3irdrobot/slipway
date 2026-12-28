@@ -30,6 +30,7 @@ Options:
   --gpg-key-file <path>         Path to GPG private key (ASCII-armored or base64)
   --gpg-passphrase-file <path>  Path to GPG key passphrase file (optional)
   --expected-fingerprint <fpr>  Expected 40-char GPG primary key fingerprint (optional)
+  --owner <uid:gid>             Chown output directory contents to uid:gid (optional)
   --install-deps                Install Fedora build/signing packages via dnf first
   -h, --help                    Show this help
 EOF
@@ -162,6 +163,7 @@ main() {
 	local gpg_key_file=""
 	local gpg_passphrase_file=""
 	local expected_fingerprint=""
+	local out_owner=""
 	local install_deps="0"
 
 	while [[ $# -gt 0 ]]; do
@@ -198,6 +200,10 @@ main() {
 			expected_fingerprint="$2"
 			shift 2
 			;;
+		--owner)
+			out_owner="$2"
+			shift 2
+			;;
 		--install-deps)
 			install_deps="1"
 			shift
@@ -226,6 +232,10 @@ main() {
 	if [[ -n "$source_tarball" && ! -r "$source_tarball" ]]; then
 		printf 'Source tarball is not readable: %s\n' "$source_tarball" >&2
 		exit 1
+	fi
+	if [[ -n "$out_owner" && ! "$out_owner" =~ ^[0-9]+:[0-9]+$ ]]; then
+		printf 'Invalid --owner value (expected uid:gid): %s\n' "$out_owner" >&2
+		exit 2
 	fi
 
 	local sign_enabled="0"
@@ -309,6 +319,10 @@ main() {
 		cd "$out_dir"
 		sha256sum "${sum_targets[@]}" >SHA256SUMS
 	)
+
+	if [[ -n "$out_owner" ]]; then
+		chown -R "$out_owner" "$out_dir"
+	fi
 
 	printf '%s\n' "$rpm_name"
 }
