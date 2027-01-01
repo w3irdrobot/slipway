@@ -1,4 +1,4 @@
-//! Per-user KDE login entry.
+//! Login startup is either managed externally or via a per-user KDE login entry.
 
 use std::{
     env,
@@ -7,6 +7,11 @@ use std::{
     io::{self, Write},
     path::{Component, Path, PathBuf},
 };
+
+/// Applies to every settings window opened during this process.
+pub struct Managed;
+
+impl gpui_kit::Global for Managed {}
 
 const HEADER: &str = "[Desktop Entry]\nType=Application\nName=Slipway\n";
 const NIX_STORE_PREFIX: &str = "/nix/store";

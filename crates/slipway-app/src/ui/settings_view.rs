@@ -228,7 +228,11 @@ impl SettingsView {
                 }
             }),
         ];
-        let login = autostart::entry().and_then(|path| Ok(autostart::enabled(&path)?));
+        let login = if cx.has_global::<autostart::Managed>() {
+            Ok(true)
+        } else {
+            autostart::entry().and_then(|path| Ok(autostart::enabled(&path)?))
+        };
         Self {
             autostart: login.as_ref().is_ok_and(|enabled| *enabled),
             autostart_error: login.err().map(|err| err.to_string()),
@@ -480,9 +484,11 @@ impl SettingsView {
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
                 view.save(cx, |s| s.tray_enabled = *enabled);
             }));
+        let managed = cx.has_global::<autostart::Managed>();
         let login = Switch::new("autostart")
             .accessibility_label("Start Slipway at login")
             .checked(self.autostart)
+            .disabled(managed)
             .on_change(cx.listener(|view, enabled: &bool, _, cx| {
                 let result =
                     autostart::entry().and_then(|path| Ok(autostart::set(&path, *enabled)?));
@@ -504,7 +510,11 @@ impl SettingsView {
             ))
             .child(row(
                 "Start Slipway at login",
-                "Launches minimized to the tray, so rotation starts without opening the window.",
+                if managed {
+                    "Login startup is managed outside Slipway."
+                } else {
+                    "Launches minimized to the tray, so rotation starts without opening the window."
+                },
                 login,
                 cx,
             ))
@@ -630,18 +640,36 @@ impl Render for SettingsView {
 mod tests {
     use super::*;
 
+    fn settings_view(
+        cx: &mut gpui::TestAppContext,
+        path: std::path::PathBuf,
+    ) -> (gpui::Entity<SettingsView>, &mut gpui::VisualTestContext) {
+        let config = cx.new(|_| ConfigStore::load_from(path));
+        let tailnet = Tailnet {
+            state: cx.new(|_| TailnetState::default()),
+            actions: async_channel::unbounded().0,
+        };
+        cx.add_window_view(|window, cx| SettingsView::new(tailnet, config, window, cx))
+    }
+
+    #[gpui::test]
+    fn managed_login_shows_as_enabled_without_a_desktop_entry(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_global(autostart::Managed));
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = settings_view(cx, dir.path().join("config.toml"));
+        view.read_with(cx, |view, _| {
+            assert!(view.autostart);
+            assert!(view.autostart_error.is_none());
+        });
+    }
+
     #[gpui::test]
     fn schedule_confirmation_only_follows_a_successful_write(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let config = cx.new(|_| ConfigStore::load_from(path.clone()));
-        let tailnet = Tailnet {
-            state: cx.new(|_| TailnetState::default()),
-            actions: async_channel::unbounded().0,
-        };
-        let (view, cx) =
-            cx.add_window_view(|window, cx| SettingsView::new(tailnet, config, window, cx));
+        let (view, cx) = settings_view(cx, path.clone());
         view.update(cx, |view, cx| view.save_schedule(view.draft(cx), cx));
         assert!(path.is_file());
         assert!(view.read_with(cx, |view, _| view.saved_feedback.is_some()));
