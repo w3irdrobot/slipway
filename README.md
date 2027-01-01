@@ -148,7 +148,7 @@ inputs = {
   ```nix
   programs.slipway = {
     enable = true;
-    # Optional: start minimized via a systemd user service instead of the in-app login toggle.
+    # Optional: start minimized via systemd and lock the in-app login switch.
     autostart.enable = true;
   };
   ```
@@ -186,10 +186,16 @@ installed copy—the RPM (`/usr/bin/slipway`), `nix profile install` /
 Home Manager (`~/.nix-profile/bin/slipway` or `$XDG_STATE_HOME/nix/profile/bin/slipway`),
 or NixOS (`/etc/profiles/per-user/$USER/bin/slipway` or
 `/run/current-system/sw/bin/slipway`)—whose path stays put across upgrades.
-If you enable `programs.slipway.autostart.enable` in Home Manager, leave the
-in-app toggle off. A copy started with `nix run` lives at a `/nix/store/...`
+A copy started with `nix run` lives at a `/nix/store/...`
 path that changes on every rebuild, so a login entry made from it eventually
 breaks.
+
+If you already use the in-app switch, turn it off before enabling
+`programs.slipway.autostart.enable` in Home Manager to avoid two login
+launches. Home Manager starts Slipway through a systemd user service and
+passes `--autostart-managed` on both service and manual launches. This flag
+shows **Start Slipway at login** as on and disables the switch. Slipway
+leaves any existing `$XDG_CONFIG_HOME/autostart/slipway.desktop` entry alone.
 
 ## Rotate from a shell
 

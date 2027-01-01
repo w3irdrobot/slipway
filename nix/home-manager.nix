@@ -8,6 +8,21 @@ self:
 let
   cfg = config.programs.slipway;
   defaultPackage = self.packages.${pkgs.stdenv.hostPlatform.system}.slipway;
+  mainProgram = cfg.package.meta.mainProgram or "slipway";
+  # Manual launches after quitting the service need the same login policy.
+  package =
+    if cfg.autostart.enable then
+      pkgs.symlinkJoin {
+        name = "slipway-managed";
+        paths = [ cfg.package ];
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        postBuild = ''
+          wrapProgram "$out/bin/${mainProgram}" --add-flags --autostart-managed
+        '';
+        meta = { inherit mainProgram; };
+      }
+    else
+      cfg.package;
 in
 {
   options.programs.slipway = {
@@ -23,14 +38,13 @@ in
     autostart = {
       enable = lib.mkEnableOption ''
         starting Slipway minimized to the tray at graphical login via a
-        systemd user service. Leave the in-app "Start Slipway at login"
-        toggle off when using this option
+        systemd user service and disabling the in-app login switch
       '';
     };
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ cfg.package ];
+    home.packages = [ package ];
 
     systemd.user.services.slipway = lib.mkIf cfg.autostart.enable {
       Unit = {
@@ -40,7 +54,7 @@ in
       };
 
       Service = {
-        ExecStart = "${lib.getExe cfg.package} --minimized";
+        ExecStart = "${lib.getExe package} --minimized";
         Restart = "on-failure";
         RestartSec = 3;
       };

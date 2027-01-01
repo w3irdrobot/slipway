@@ -11,6 +11,9 @@ pub struct Cli {
     /// Start with the main window hidden; only the tray icon runs.
     #[arg(long)]
     pub minimized: bool,
+    /// Show login startup as enabled and lock the switch when managed externally.
+    #[arg(long)]
+    pub autostart_managed: bool,
 }
 
 #[derive(Debug, clap::Subcommand)]
@@ -36,6 +39,16 @@ mod tests {
     #[test]
     fn minimized_starts_hidden() {
         assert!(parse(&["--minimized"]).unwrap().minimized);
+    }
+
+    #[test]
+    fn managed_autostart_is_independent_of_window_visibility() {
+        assert!(!parse(&["--minimized"]).unwrap().autostart_managed);
+        let manual = parse(&["--autostart-managed"]).unwrap();
+        assert!(manual.autostart_managed);
+        assert!(!manual.minimized);
+        let service = parse(&["--autostart-managed", "--minimized"]).unwrap();
+        assert!(service.autostart_managed && service.minimized);
     }
 
     #[test]

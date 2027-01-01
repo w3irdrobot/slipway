@@ -53,6 +53,9 @@ fn main() -> Result<(), String> {
         .with_assets(app_assets())
         .run(move |cx: &mut App| {
             ui::style::init(cx);
+            if cli.autostart_managed {
+                cx.set_global(autostart::Managed);
+            }
 
             let (actions, action_rx) = async_channel::unbounded();
             let (commands, command_rx) = async_channel::unbounded();
