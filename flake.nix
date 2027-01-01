@@ -94,6 +94,7 @@
         meta = {
           mainProgram = "slipway";
           license = pkgs.lib.licenses.agpl3Only;
+          platforms = [ system ];
         };
       });
     in
@@ -144,5 +145,14 @@
           source ${vulkanDriverSetup}
         '';
       };
+
+      # Re-export the flake's own package so consumers on stable nixpkgs still
+      # get Slipway's pinned fenix toolchain and Mesa unless they set
+      # `inputs.nixpkgs.follows`.
+      overlays.default = _final: prev: {
+        slipway = self.packages.${prev.stdenv.hostPlatform.system}.slipway;
+      };
+
+      homeManagerModules.default = import ./nix/home-manager.nix self;
     };
 }

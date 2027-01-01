@@ -125,6 +125,36 @@ Each GitHub Release publishes a signed Fedora 45 `x86_64` RPM (`slipway-<version
 
 Maintainer setup for the release workflow and the gated `release` environment is in [docs/releasing.md](docs/releasing.md).
 
+### Install with a Nix flake (NixOS or Home Manager)
+
+The flake exports `packages.x86_64-linux.default`, `overlays.default`, and
+`homeManagerModules.default`.
+
+Add Slipway as a flake input:
+
+```nix
+inputs = {
+  slipway.url = "github:w3irdrobot/slipway";
+  # Optional if your flake already tracks nixos-unstable / nixpkgs-unstable:
+  # slipway.inputs.nixpkgs.follows = "nixpkgs";
+};
+```
+
+- **Direct package** (NixOS `environment.systemPackages` or Home Manager `home.packages`):
+  `inputs.slipway.packages.${system}.default`
+- **Overlay**: add `inputs.slipway.overlays.default` to `nixpkgs.overlays` (or `import nixpkgs { overlays = [ ... ]; }`), then use `pkgs.slipway`.
+- **Home Manager module**: import `inputs.slipway.homeManagerModules.default` and enable it:
+
+  ```nix
+  programs.slipway = {
+    enable = true;
+    # Optional: start minimized via a systemd user service instead of the in-app login toggle.
+    autostart.enable = true;
+  };
+  ```
+
+After switching, grant Tailscale operator access once (`sudo tailscale set --operator=$USER`).
+
 ### Install from source with Nix
 
 With Nix flakes enabled and Tailscale running, run the following once from
@@ -152,10 +182,14 @@ closing the window quits Slipway, and rotation stops with it.
 
 **Start Slipway at login** launches Slipway minimized to the tray when you
 log in, so rotation starts without opening the window. Turn it on from an
-installed copy—either the RPM (`/usr/bin/slipway`) or `nix profile install .`
-(`~/.nix-profile/bin/slipway`)—whose path stays put across upgrades. A copy
-started with `nix run` lives at a `/nix/store/...` path that changes on every
-rebuild, so a login entry made from it eventually breaks.
+installed copy—the RPM (`/usr/bin/slipway`), `nix profile install` /
+Home Manager (`~/.nix-profile/bin/slipway` or `$XDG_STATE_HOME/nix/profile/bin/slipway`),
+or NixOS (`/etc/profiles/per-user/$USER/bin/slipway` or
+`/run/current-system/sw/bin/slipway`)—whose path stays put across upgrades.
+If you enable `programs.slipway.autostart.enable` in Home Manager, leave the
+in-app toggle off. A copy started with `nix run` lives at a `/nix/store/...`
+path that changes on every rebuild, so a login entry made from it eventually
+breaks.
 
 ## Rotate from a shell
 
